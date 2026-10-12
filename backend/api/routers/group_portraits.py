@@ -87,3 +87,82 @@ def get_project_portrait(project_id: str) -> tuple[dict[str, Any], int]:
         import traceback
         print(f"Error building group portrait: {traceback.format_exc()}")
         raise ApiError(500, f"生成群体画像失败: {str(e)}", "INTERNAL_ERROR")
+
+
+@bp.get("/api/portraits/evidence/<int:revision_id>")
+def get_evidence_detail(revision_id: int) -> tuple[dict[str, Any], int]:
+    """获取单条审核证据的详细信息。
+
+    包含冻结的 learning_context 和证据行 (evidence_rows)。
+
+    Args:
+        revision_id: 审核修订版本 ID
+
+    Returns:
+        EvidenceDetailResponse: 证据详细信息
+
+    Raises:
+        401: 未认证
+        403: 无权限访问（owner_user_id 不匹配）
+        404: 证据不存在
+    """
+    ctx = _get_ctx()
+    user, _token = _require_user()
+
+    if not ctx.evidence_port:
+        raise ApiError(503, "证据服务不可用", "SERVICE_UNAVAILABLE")
+
+    try:
+        # 获取证据详情
+        evidence = ctx.evidence_port.get_approved_revision_by_id(
+            revision_id=revision_id,
+            owner_user_id=user.id
+        )
+
+        if not evidence:
+            raise ApiError(404, "证据不存在或无权限访问", "NOT_FOUND")
+
+        # 解析 learning_context_json
+        import json
+        learning_context = None
+        if evidence.get("learning_context_json"):
+            try:
+                learning_context = json.loads(evidence["learning_context_json"])
+            except (json.JSONDecodeError, TypeError):
+                # JSON 解析失败，返回 None
+                pass
+
+        # 解析 evidence_json 提取 evidence_rows
+        evidence_rows = []
+        if evidence.get("evidence_json"):
+            try:
+                evidence_data = json.loads(evidence["evidence_json"])
+                evidence_rows = evidence_data.get("evidence", [])
+            except (json.JSONDecodeError, TypeError):
+                pass
+
+        # 构建响应
+        response = {
+            "revision_id": evidence["revision_id"],
+            "student_pk": evidence["student_pk"],
+            "student_id": evidence.get("student_id"),
+            "project_id": evidence["project_id"],
+            "owner_user_id": evidence["owner_user_id"],
+            "learning_context": learning_context,
+            "context_hash": evidence.get("context_hash"),
+            "evidence_rows": evidence_rows,
+            "reviewed_at": evidence.get("reviewed_at"),
+            "observed_at": evidence.get("observed_at"),
+            "time_source": evidence.get("time_source"),
+        }
+
+        return _json_response(response)
+
+    except ApiError:
+        raise
+    except ValueError as e:
+        raise ApiError(400, str(e), "INVALID_REQUEST")
+    except Exception as e:
+        import traceback
+        print(f"Error fetching evidence detail: {traceback.format_exc()}")
+        raise ApiError(500, f"获取证据详情失败: {str(e)}", "INTERNAL_ERROR")

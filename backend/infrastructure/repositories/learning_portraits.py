@@ -258,7 +258,8 @@ class LearningPortraitRepository(ApprovedEvidencePort):
                 time_source,
                 revision,
                 evidence_hash,
-                source_result_hash
+                source_result_hash,
+                owner_user_id
             FROM approved_report_revisions
             WHERE revision_id = ?
               AND owner_user_id = ?
@@ -275,35 +276,16 @@ class LearningPortraitRepository(ApprovedEvidencePort):
         if not row:
             return None
 
-        # 解析 JSON 字段（带错误处理）
-        try:
-            evidence_json = json.loads(row["evidence_json"]) if row["evidence_json"] else {}
-        except json.JSONDecodeError:
-            evidence_json = {}
-
-        try:
-            payload_json = json.loads(row["payload_json"]) if self._safe_get(row, "payload_json") else {}
-        except json.JSONDecodeError:
-            payload_json = {}
-
-        try:
-            learning_context_json = (
-                json.loads(row["learning_context_json"])
-                if self._safe_get(row, "learning_context_json")
-                else None
-            )
-        except json.JSONDecodeError:
-            learning_context_json = None
-
+        # 返回原始 JSON 字符串（由调用方决定是否解析）
         return {
             "revision_id": row["revision_id"],
             "student_pk": row["student_pk"],
             "student_id": row["student_id"],
             "project_id": row["project_id"],
             "job_id": row["job_id"],
-            "evidence_json": evidence_json,
-            "payload_json": payload_json,
-            "learning_context_json": learning_context_json,
+            "evidence_json": row["evidence_json"],
+            "payload_json": self._safe_get(row, "payload_json"),
+            "learning_context_json": self._safe_get(row, "learning_context_json"),
             "context_hash": self._safe_get(row, "context_hash"),
             "reviewed_at": row["reviewed_at"],
             "reviewed_by": row["reviewed_by"],
@@ -311,7 +293,8 @@ class LearningPortraitRepository(ApprovedEvidencePort):
             "time_source": self._safe_get(row, "time_source", "unknown"),
             "revision": row["revision"],
             "evidence_hash": self._safe_get(row, "evidence_hash"),
-            "source_result_hash": self._safe_get(row, "source_result_hash")
+            "source_result_hash": self._safe_get(row, "source_result_hash"),
+            "owner_user_id": row["owner_user_id"]
         }
 
     def count_project_submission_coverage(

@@ -64,6 +64,7 @@ class AppContext:
     project_command_service: ProjectCommandService | None = None
     paper_generation_service: PaperGenerationService | None = None
     group_portrait_service: GroupPortraitService | None = None
+    evidence_port: LearningPortraitRepository | None = None
 
     # ------------------------------------------------------------------
     # Assembly is split into three phases so each method stays small and
@@ -263,6 +264,7 @@ class AppContext:
             project_command_service=app["project_command_service"],
             paper_generation_service=app["paper_generation_service"],
             group_portrait_service=app["group_portrait_service"],
+            evidence_port=infra["portrait_repo"],
         )
 
     def close(self) -> bool:
