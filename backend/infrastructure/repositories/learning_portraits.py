@@ -24,6 +24,23 @@ class LearningPortraitRepository(ApprovedEvidencePort):
         """
         self._db = db
 
+    @staticmethod
+    def _safe_get(row, key: str, default=None):
+        """安全地从 sqlite3.Row 获取值。
+
+        Args:
+            row: sqlite3.Row 对象
+            key: 列名
+            default: 默认值
+
+        Returns:
+            列值或默认值
+        """
+        try:
+            return row[key]
+        except (KeyError, IndexError):
+            return default
+
     def get_project_approved_evidence(
         self,
         *,
@@ -85,10 +102,10 @@ class LearningPortraitRepository(ApprovedEvidencePort):
             try:
                 learning_context_json = (
                     json.loads(row["learning_context_json"])
-                    if row.get("learning_context_json")
+                    if row["learning_context_json"]
                     else None
                 )
-            except json.JSONDecodeError:
+            except (json.JSONDecodeError, KeyError):
                 learning_context_json = None
 
             # 学科筛选（如果提供）
@@ -101,16 +118,16 @@ class LearningPortraitRepository(ApprovedEvidencePort):
                 "student_id": row["student_id"],
                 "student_pk": student_pk,
                 "revision_id": row["revision_id"],
-                "revision": row.get("revision", 1),
+                "revision": self._safe_get(row, "revision", 1),
                 "project_id": row["project_id"],
                 "job_id": row["job_id"],
                 "evidence_json": evidence_json,
                 "learning_context_json": learning_context_json,
-                "context_hash": row.get("context_hash"),
+                "context_hash": self._safe_get(row, "context_hash"),
                 "reviewed_at": row["reviewed_at"],
                 "reviewed_by": row["reviewed_by"],
                 "observed_at": row["observed_at"],
-                "time_source": row.get("time_source", "unknown")
+                "time_source": self._safe_get(row, "time_source", "unknown")
             }
 
         return result
@@ -165,10 +182,10 @@ class LearningPortraitRepository(ApprovedEvidencePort):
             try:
                 learning_context_json = (
                     json.loads(row["learning_context_json"])
-                    if row.get("learning_context_json")
+                    if row["learning_context_json"]
                     else None
                 )
-            except json.JSONDecodeError:
+            except (json.JSONDecodeError, KeyError):
                 learning_context_json = None
 
             # 学科筛选
@@ -183,10 +200,10 @@ class LearningPortraitRepository(ApprovedEvidencePort):
                 "job_id": row["job_id"],
                 "evidence_json": evidence_json,
                 "learning_context_json": learning_context_json,
-                "context_hash": row.get("context_hash"),
+                "context_hash": self._safe_get(row, "context_hash"),
                 "reviewed_at": row["reviewed_at"],
                 "observed_at": row["observed_at"],
-                "time_source": row.get("time_source", "unknown")
+                "time_source": self._safe_get(row, "time_source", "unknown")
             })
 
         # 获取学生信息
@@ -265,14 +282,14 @@ class LearningPortraitRepository(ApprovedEvidencePort):
             evidence_json = {}
 
         try:
-            payload_json = json.loads(row["payload_json"]) if row.get("payload_json") else {}
+            payload_json = json.loads(row["payload_json"]) if self._safe_get(row, "payload_json") else {}
         except json.JSONDecodeError:
             payload_json = {}
 
         try:
             learning_context_json = (
                 json.loads(row["learning_context_json"])
-                if row.get("learning_context_json")
+                if self._safe_get(row, "learning_context_json")
                 else None
             )
         except json.JSONDecodeError:
@@ -287,14 +304,14 @@ class LearningPortraitRepository(ApprovedEvidencePort):
             "evidence_json": evidence_json,
             "payload_json": payload_json,
             "learning_context_json": learning_context_json,
-            "context_hash": row.get("context_hash"),
+            "context_hash": self._safe_get(row, "context_hash"),
             "reviewed_at": row["reviewed_at"],
             "reviewed_by": row["reviewed_by"],
             "observed_at": row["observed_at"],
-            "time_source": row.get("time_source", "unknown"),
+            "time_source": self._safe_get(row, "time_source", "unknown"),
             "revision": row["revision"],
-            "evidence_hash": row.get("evidence_hash"),
-            "source_result_hash": row.get("source_result_hash")
+            "evidence_hash": self._safe_get(row, "evidence_hash"),
+            "source_result_hash": self._safe_get(row, "source_result_hash")
         }
 
     def count_project_submission_coverage(
@@ -303,19 +320,22 @@ class LearningPortraitRepository(ApprovedEvidencePort):
         project_id: str,
         owner_user_id: int
     ) -> dict[str, int]:
-        """统计项目的提交与审核覆盖情况。"""
-        # 已关联提交的学生数（从 analysis_jobs）
+        """统计项目的提交与审核覆盖情况。
+
+        注意：由于 analysis_jobs 中没有 project_id，submitted_student_count
+        统计的是该用户所有提交的学生数，不限于特定项目。
+        """
+        # 已关联提交的学生数（从 analysis_jobs，不限项目）
         submitted_query = """
-            SELECT COUNT(DISTINCT student_pk) as count
+            SELECT COUNT(DISTINCT s.id) as count
             FROM analysis_jobs aj
             INNER JOIN students s ON aj.student_id = s.student_id AND aj.created_by = s.created_by
-            WHERE aj.project_id = ?
-              AND aj.created_by = ?
+            WHERE aj.created_by = ?
         """
 
-        submitted_count = self._db.query_one(submitted_query, (project_id, owner_user_id))["count"]
+        submitted_count = self._db.query_one(submitted_query, (owner_user_id,))["count"]
 
-        # 有冻结审核的学生数
+        # 有冻结审核的学生数（限定项目）
         reviewed_query = """
             SELECT COUNT(DISTINCT student_pk) as count
             FROM approved_report_revisions
@@ -326,14 +346,13 @@ class LearningPortraitRepository(ApprovedEvidencePort):
 
         reviewed_count = self._db.query_one(reviewed_query, (project_id, owner_user_id))["count"]
 
-        # legacy_unfrozen 数量（成功任务但无冻结正文）
+        # legacy_unfrozen 数量（成功任务但无冻结正文，限定项目）
         legacy_query = """
             SELECT COUNT(*) as count
             FROM analysis_jobs aj
             LEFT JOIN approved_report_revisions ar
-                ON aj.job_id = ar.job_id
-            WHERE aj.project_id = ?
-              AND aj.created_by = ?
+                ON aj.job_id = ar.job_id AND ar.project_id = ?
+            WHERE aj.created_by = ?
               AND aj.status = 'succeeded'
               AND (ar.revision_id IS NULL OR ar.evidence_json IS NULL)
         """
