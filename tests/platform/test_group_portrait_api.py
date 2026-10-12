@@ -1,257 +1,234 @@
-"""测试群体画像 API 端点。
+"""测试群体画像 API 端点。"""
+import json
+from unittest.mock import MagicMock, patch
 
-验证：
-1. GET /api/projects/{project_id}/portrait 返回正确的数据结构
-2. 学科筛选功能
-3. 权限验证（owner_user_id）
-4. 覆盖率统计
-5. 学生等权聚合
-"""
 import pytest
-from unittest.mock import Mock, patch
-from flask import Flask
-
-from backend.api.routers.group_portraits import bp as group_portraits_bp
-from backend.app_context import AppContext
-from backend.api.deps import ApiError
 
 
 @pytest.fixture
-def app():
-    """创建测试 Flask 应用。"""
-    test_app = Flask(__name__)
-    test_app.config['TESTING'] = True
-    test_app.register_blueprint(group_portraits_bp)
-    return test_app
-
-
-@pytest.fixture
-def client(app):
-    """创建测试客户端。"""
-    return app.test_client()
-
-
-@pytest.fixture
-def mock_service():
+def mock_group_portrait_service():
     """Mock GroupPortraitService。"""
-    service = Mock()
-
-    # 默认返回值
-    service.get_project_portrait.return_value = {
-        "project_id": "proj_test_123",
-        "owner_user_id": 42,
-        "subject_key": None,
+    service = MagicMock()
+    service.build_project_exam_portrait.return_value = {
+        "project_id": "proj_123",
+        "owner_user_id": 1,
+        "subject_key": "math",
         "coverage": {
-            "submitted_student_count": 10,
-            "reviewed_student_count": 8,
+            "submitted_student_count": 30,
+            "reviewed_student_count": 28,
             "legacy_unfrozen_count": 2,
-            "review_coverage_ratio": 0.8
+            "review_coverage_ratio": 0.933,
         },
         "exam_overview": {
-            "status": "partial_implementation",
-            "mean_score_ratio": None,
-            "median_score_ratio": None,
-            "complete_scoring_student_count": 0,
-            "score_distribution": []
+            "status": "sufficient_evidence",
+            "mean_overall_mastery": 0.72,
+            "std_overall_mastery": 0.15,
         },
         "skill_metrics": [
             {
-                "skill_id": "algebra_001",
-                "skill_name": "代数基础",
+                "skill_id": "algebra_linear_equations",
+                "skill_name": "一元一次方程",
                 "mean_value": 0.65,
-                "student_count": 8,
-                "coverage_ratio": 1.0,
-                "low_performance_count": 2,
-                "high_performance_count": 3,
-                "question_count_total": 12,
-                "scale_policy": "rubric",
-                "risk_level": "medium"
+                "std_value": 0.18,
+                "student_count": 28,
+                "total_question_count": 84,
+                "risk_level": "medium",
+                "evidence_strength": 0.93,
             },
             {
-                "skill_id": "geometry_002",
-                "skill_name": "几何推理",
-                "mean_value": 0.85,
-                "student_count": 8,
-                "coverage_ratio": 1.0,
-                "low_performance_count": 0,
-                "high_performance_count": 6,
-                "question_count_total": 8,
-                "scale_policy": "rubric",
-                "risk_level": "low"
-            }
+                "skill_id": "geometry_triangles",
+                "skill_name": "三角形",
+                "mean_value": 0.82,
+                "std_value": 0.12,
+                "student_count": 28,
+                "total_question_count": 56,
+                "risk_level": "low",
+                "evidence_strength": 0.95,
+            },
         ],
         "metadata": {
-            "schema_version": "group_portrait_v1",
-            "algorithm_version": "student_equal_weight_v1",
-            "generated_at": "2026-10-12T10:00:00+00:00",
+            "schema_version": "1.0.0",
+            "algorithm_version": "student_equal_weighting_v1",
+            "generated_at": "2026-10-12T10:30:00Z",
             "source_hash": "abc123def456",
-            "revision_cutoff": 100
+            "revision_cutoff": 99,
         },
-        "version_token": "v1.abc123.100"
+        "version_token": "v1_proj_123_1728731400",
     }
-
     return service
 
 
-class TestGroupPortraitAPI:
-    """测试群体画像 API。"""
+def test_get_project_portrait_success(client, mock_auth_user, mock_group_portrait_service):
+    """测试成功获取群体画像。"""
+    with patch.object(client.application.config["ctx"], "group_portrait_service", mock_group_portrait_service):
+        response = client.get(
+            "/api/projects/proj_123/portrait",
+            headers={"Authorization": f"Bearer {mock_auth_user['token']}"},
+        )
 
-    def test_get_project_portrait_success(self, client, mock_service):
-        """测试成功获取项目画像。"""
-        with patch('backend.api.routers.group_portraits._get_ctx') as mock_get_ctx:
-            mock_ctx = Mock(spec=AppContext)
-            mock_ctx.group_portrait_service = mock_service
-            mock_get_ctx.return_value = mock_ctx
+    assert response.status_code == 200
+    data = response.get_json()
+    assert data["ok"] is True
+    assert data["data"]["project_id"] == "proj_123"
+    assert data["data"]["coverage"]["reviewed_student_count"] == 28
+    assert len(data["data"]["skill_metrics"]) == 2
+    assert data["data"]["skill_metrics"][0]["skill_name"] == "一元一次方程"
+    assert data["data"]["skill_metrics"][0]["risk_level"] == "medium"
 
-            # Mock 当前用户和项目访问权限
-            with patch('backend.api.routers.group_portraits._require_user') as mock_user:
-                with patch('backend.api.routers.group_portraits._require_project_access'):
-                    mock_user.return_value = (Mock(id=42), None)
+    # 验证服务调用参数
+    mock_group_portrait_service.build_project_exam_portrait.assert_called_once_with(
+        project_id="proj_123",
+        owner_user_id=mock_auth_user["user_id"],
+        subject_filter=None,
+    )
 
-                    response = client.get('/api/projects/proj_test_123/portrait')
 
-                    assert response.status_code == 200
-                    result = response.get_json()
-                    assert result["ok"] is True
-                    data = result["data"]
+def test_get_project_portrait_with_subject_filter(client, mock_auth_user, mock_group_portrait_service):
+    """测试带学科筛选的群体画像。"""
+    with patch.object(client.application.config["ctx"], "group_portrait_service", mock_group_portrait_service):
+        response = client.get(
+            "/api/projects/proj_123/portrait?subject_key=physics",
+            headers={"Authorization": f"Bearer {mock_auth_user['token']}"},
+        )
 
-                    assert data["project_id"] == "proj_test_123"
-                    assert data["owner_user_id"] == 42
-                    assert data["coverage"]["reviewed_student_count"] == 8
-                    assert len(data["skill_metrics"]) == 2
-                    assert data["skill_metrics"][0]["skill_id"] == "algebra_001"
-                    assert data["metadata"]["algorithm_version"] == "student_equal_weight_v1"
+    assert response.status_code == 200
+    data = response.get_json()
+    assert data["ok"] is True
 
-                    # 验证服务被正确调用
-                    mock_service.get_project_portrait.assert_called_once_with(
-                        project_id="proj_test_123",
-                        owner_user_id=42,
-                        subject_key=None
-                    )
+    # 验证 subject_filter 参数传递
+    mock_group_portrait_service.build_project_exam_portrait.assert_called_once_with(
+        project_id="proj_123",
+        owner_user_id=mock_auth_user["user_id"],
+        subject_filter="physics",
+    )
 
-    def test_get_project_portrait_with_subject_filter(self, client, mock_service):
-        """测试学科筛选。"""
-        with patch('backend.api.routers.group_portraits._get_ctx') as mock_get_ctx:
-            mock_ctx = Mock(spec=AppContext)
-            mock_ctx.group_portrait_service = mock_service
-            mock_get_ctx.return_value = mock_ctx
 
-            with patch('backend.api.routers.group_portraits._require_user') as mock_user:
-                with patch('backend.api.routers.group_portraits._require_project_access'):
-                    mock_user.return_value = (Mock(id=42), None)
+def test_get_project_portrait_insufficient_evidence(client, mock_auth_user, mock_group_portrait_service):
+    """测试证据不足的情况。"""
+    mock_group_portrait_service.build_project_exam_portrait.return_value = {
+        "project_id": "proj_123",
+        "owner_user_id": 1,
+        "subject_key": None,
+        "coverage": {
+            "submitted_student_count": 2,
+            "reviewed_student_count": 1,
+            "legacy_unfrozen_count": 0,
+            "review_coverage_ratio": 0.5,
+        },
+        "exam_overview": {
+            "status": "insufficient_evidence",
+        },
+        "skill_metrics": [],
+        "metadata": {
+            "schema_version": "1.0.0",
+            "algorithm_version": "student_equal_weighting_v1",
+            "generated_at": "2026-10-12T10:30:00Z",
+            "source_hash": "abc123",
+            "revision_cutoff": 1,
+        },
+        "version_token": "v1_proj_123_1728731400",
+    }
 
-                    response = client.get('/api/projects/proj_test_123/portrait?subject_key=math')
+    with patch.object(client.application.config["ctx"], "group_portrait_service", mock_group_portrait_service):
+        response = client.get(
+            "/api/projects/proj_123/portrait",
+            headers={"Authorization": f"Bearer {mock_auth_user['token']}"},
+        )
 
-                    assert response.status_code == 200
+    assert response.status_code == 200
+    data = response.get_json()
+    assert data["ok"] is True
+    assert data["data"]["exam_overview"]["status"] == "insufficient_evidence"
+    assert len(data["data"]["skill_metrics"]) == 0
 
-                    # 验证学科参数传递
-                    mock_service.get_project_portrait.assert_called_once_with(
-                        project_id="proj_test_123",
-                        owner_user_id=42,
-                        subject_key="math"
-                    )
 
-    def test_get_project_portrait_unauthorized(self, client):
-        """测试未认证访问。"""
-        with patch('backend.api.routers.group_portraits._require_user') as mock_user:
-            # 模拟未认证，_require_user 抛出异常
-            from backend.api.deps import ApiError
-            mock_user.side_effect = ApiError(status_code=401, message="Unauthorized")
+def test_get_project_portrait_no_evidence(client, mock_auth_user, mock_group_portrait_service):
+    """测试完全无证据的情况。"""
+    mock_group_portrait_service.build_project_exam_portrait.return_value = {
+        "project_id": "proj_123",
+        "owner_user_id": 1,
+        "subject_key": None,
+        "coverage": {
+            "submitted_student_count": 0,
+            "reviewed_student_count": 0,
+            "legacy_unfrozen_count": 0,
+            "review_coverage_ratio": 0.0,
+        },
+        "exam_overview": {
+            "status": "no_evidence",
+        },
+        "skill_metrics": [],
+        "metadata": {
+            "schema_version": "1.0.0",
+            "algorithm_version": "student_equal_weighting_v1",
+            "generated_at": "2026-10-12T10:30:00Z",
+            "source_hash": "",
+            "revision_cutoff": 0,
+        },
+        "version_token": "v1_proj_123_1728731400",
+    }
 
-            with patch('backend.api.routers.group_portraits._get_ctx'):
-                response = client.get('/api/projects/proj_test_123/portrait')
+    with patch.object(client.application.config["ctx"], "group_portrait_service", mock_group_portrait_service):
+        response = client.get(
+            "/api/projects/proj_123/portrait",
+            headers={"Authorization": f"Bearer {mock_auth_user['token']}"},
+        )
 
-                assert response.status_code == 401
+    assert response.status_code == 200
+    data = response.get_json()
+    assert data["ok"] is True
+    assert data["data"]["exam_overview"]["status"] == "no_evidence"
 
-    def test_get_project_portrait_empty_result(self, client, mock_service):
-        """测试无证据场景。"""
-        # 修改 mock 返回空结果
-        mock_service.get_project_portrait.return_value = {
-            "project_id": "proj_empty",
-            "owner_user_id": 42,
-            "subject_key": None,
-            "coverage": {
-                "submitted_student_count": 0,
-                "reviewed_student_count": 0,
-                "legacy_unfrozen_count": 0,
-                "review_coverage_ratio": None
-            },
-            "exam_overview": {"status": "insufficient_evidence"},
-            "skill_metrics": [],
-            "metadata": {
-                "schema_version": "group_portrait_v1",
-                "algorithm_version": "student_equal_weight_v1",
-                "generated_at": "2026-10-12T10:00:00+00:00",
-                "source_hash": "",
-                "revision_cutoff": 0
-            },
-            "version_token": ""
-        }
 
-        with patch('backend.api.routers.group_portraits._get_ctx') as mock_get_ctx:
-            mock_ctx = Mock(spec=AppContext)
-            mock_ctx.group_portrait_service = mock_service
-            mock_get_ctx.return_value = mock_ctx
+def test_get_project_portrait_unauthorized(client):
+    """测试未授权访问。"""
+    response = client.get("/api/projects/proj_123/portrait")
+    assert response.status_code == 401
+    data = response.get_json()
+    assert data["ok"] is False
 
-            with patch('backend.api.routers.group_portraits._require_user') as mock_user:
-                with patch('backend.api.routers.group_portraits._require_project_access'):
-                    mock_user.return_value = (Mock(id=42), None)
 
-                    response = client.get('/api/projects/proj_empty/portrait')
+def test_get_project_portrait_service_unavailable(client, mock_auth_user):
+    """测试服务不可用。"""
+    with patch.object(client.application.config["ctx"], "group_portrait_service", None):
+        response = client.get(
+            "/api/projects/proj_123/portrait",
+            headers={"Authorization": f"Bearer {mock_auth_user['token']}"},
+        )
 
-                    assert response.status_code == 200
-                    result = response.get_json()
-                    assert result["ok"] is True
-                    data = result["data"]
+    assert response.status_code == 503
+    data = response.get_json()
+    assert data["ok"] is False
+    assert data["error"]["code"] == "SERVICE_UNAVAILABLE"
 
-                    assert data["coverage"]["reviewed_student_count"] == 0
-                    assert data["exam_overview"]["status"] == "insufficient_evidence"
-                    assert len(data["skill_metrics"]) == 0
 
-    def test_get_project_portrait_risk_levels(self, client, mock_service):
-        """测试风险等级计算。"""
-        with patch('backend.api.routers.group_portraits._get_ctx') as mock_get_ctx:
-            mock_ctx = Mock(spec=AppContext)
-            mock_ctx.group_portrait_service = mock_service
-            mock_get_ctx.return_value = mock_ctx
+def test_get_project_portrait_invalid_project(client, mock_auth_user, mock_group_portrait_service):
+    """测试无效的项目 ID。"""
+    mock_group_portrait_service.build_project_exam_portrait.side_effect = ValueError("项目不存在")
 
-            with patch('backend.api.routers.group_portraits._require_user') as mock_user:
-                with patch('backend.api.routers.group_portraits._require_project_access'):
-                    mock_user.return_value = (Mock(id=42), None)
+    with patch.object(client.application.config["ctx"], "group_portrait_service", mock_group_portrait_service):
+        response = client.get(
+            "/api/projects/invalid_proj/portrait",
+            headers={"Authorization": f"Bearer {mock_auth_user['token']}"},
+        )
 
-                    response = client.get('/api/projects/proj_test_123/portrait')
+    assert response.status_code == 400
+    data = response.get_json()
+    assert data["ok"] is False
+    assert data["error"]["code"] == "INVALID_REQUEST"
 
-                    assert response.status_code == 200
-                    result = response.get_json()
-                    assert result["ok"] is True
-                    data = result["data"]
 
-                    # 验证风险等级
-                    algebra = next(s for s in data["skill_metrics"] if s["skill_id"] == "algebra_001")
-                    geometry = next(s for s in data["skill_metrics"] if s["skill_id"] == "geometry_002")
+def test_get_project_portrait_internal_error(client, mock_auth_user, mock_group_portrait_service):
+    """测试内部错误处理。"""
+    mock_group_portrait_service.build_project_exam_portrait.side_effect = RuntimeError("数据库连接失败")
 
-                    assert algebra["risk_level"] == "medium"  # mean_value=0.65
-                    assert geometry["risk_level"] == "low"    # mean_value=0.85
+    with patch.object(client.application.config["ctx"], "group_portrait_service", mock_group_portrait_service):
+        response = client.get(
+            "/api/projects/proj_123/portrait",
+            headers={"Authorization": f"Bearer {mock_auth_user['token']}"},
+        )
 
-    def test_get_project_portrait_student_equal_weight(self, client, mock_service):
-        """测试学生等权聚合（集成测试标记）。"""
-        # 这是一个标记测试，实际验证在 test_portrait_metrics.py 中
-        # 这里只验证 API 返回了 algorithm_version 标记
-        with patch('backend.api.routers.group_portraits._get_ctx') as mock_get_ctx:
-            mock_ctx = Mock(spec=AppContext)
-            mock_ctx.group_portrait_service = mock_service
-            mock_get_ctx.return_value = mock_ctx
-
-            with patch('backend.api.routers.group_portraits._require_user') as mock_user:
-                with patch('backend.api.routers.group_portraits._require_project_access'):
-                    mock_user.return_value = (Mock(id=42), None)
-
-                    response = client.get('/api/projects/proj_test_123/portrait')
-
-                    assert response.status_code == 200
-                    result = response.get_json()
-                    assert result["ok"] is True
-                    data = result["data"]
-
-                    # 验证使用学生等权算法
-                    assert data["metadata"]["algorithm_version"] == "student_equal_weight_v1"
+    assert response.status_code == 500
+    data = response.get_json()
+    assert data["ok"] is False
+    assert data["error"]["code"] == "INTERNAL_ERROR"

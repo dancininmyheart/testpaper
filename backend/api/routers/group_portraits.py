@@ -1,85 +1,89 @@
-"""群体画像 API 端点。
-
-提供项目级群体学习画像数据。
-"""
+"""群体学习画像 API 路由。"""
 from __future__ import annotations
+
+from typing import Any
 
 from flask import Blueprint, request
 
-from backend.api.deps import (
-    ApiError,
-    _get_ctx,
-    _json_response,
-    _require_project_access,
-    _require_user,
-)
+from backend.api.deps import ApiError, _get_ctx, _json_response, _require_user
 
+# Blueprint 定义
 bp = Blueprint("group_portraits", __name__)
 
 
-@bp.route("/api/projects/<project_id>/portrait", methods=["GET"])
-def get_project_portrait(project_id: str):
-    """获取项目群体画像。
+@bp.get("/api/projects/<project_id>/portrait")
+def get_project_portrait(project_id: str) -> tuple[dict[str, Any], int]:
+    """获取项目的群体学习画像。
 
-    查询参数:
-    - subject_key: 可选，学科筛选（如 "math", "physics"）
+    Query Params:
+        subject_key (optional): 学科筛选
 
-    响应:
-    {
-        "ok": true,
-        "data": {
-            "project_id": "proj_123",
-            "skill_observations": [
-                {
-                    "skill_id": "algebra",
-                    "skill_name": "代数",
-                    "group_mean": 0.75,
-                    "group_std": 0.15,
-                    "student_count": 30,
-                    "observation_count": 45,
-                    "scale_policy": "rubric"
-                }
-            ],
-            "coverage": {
-                "total_students": 30,
-                "submitted_count": 28,
-                "approved_count": 25
-            },
-            "metadata": {
-                "observation_type": "exam",
-                "generated_at": "2026-10-12T10:30:00Z"
-            }
-        }
-    }
+    Returns:
+        GroupPortraitResponse: 群体画像数据
     """
-    # 权限验证
-    user, _ = _require_user("teacher", "admin")
-    _require_project_access(user, project_id)
-
-    # 获取查询参数
-    subject_key = request.args.get("subject_key")
-    if subject_key is not None:
-        subject_key = subject_key.strip() or None
-
-    # 调用服务
     ctx = _get_ctx()
+    user, _token = _require_user()
+
+    if not ctx.group_portrait_service:
+        raise ApiError(503, "群体画像服务不可用", "SERVICE_UNAVAILABLE")
+
+    # 获取可选的学科筛选参数
+    subject_key = request.args.get("subject_key")
+
     try:
-        portrait = ctx.group_portrait_service.get_project_portrait(
+        # 调用服务层
+        portrait = ctx.group_portrait_service.build_project_exam_portrait(
             project_id=project_id,
             owner_user_id=user.id,
-            subject_key=subject_key
+            subject_filter=subject_key
         )
-    except ValueError as exc:
-        raise ApiError(status_code=400, message=str(exc), code="INVALID_REQUEST") from exc
-    except LookupError as exc:
-        raise ApiError(status_code=404, message=str(exc), code="NOT_FOUND") from exc
 
-    return _json_response(portrait)
+        # 转换为响应格式
+        response = {
+            "project_id": portrait["project_id"],
+            "owner_user_id": portrait["owner_user_id"],
+            "subject_key": portrait.get("subject_key"),
+            "coverage": {
+                "submitted_student_count": portrait["coverage"]["submitted_student_count"],
+                "reviewed_student_count": portrait["coverage"]["reviewed_student_count"],
+                "legacy_unfrozen_count": portrait["coverage"]["legacy_unfrozen_count"],
+                "review_coverage_ratio": portrait["coverage"]["review_coverage_ratio"],
+            },
+            "exam_overview": {
+                "status": portrait["exam_overview"]["status"],
+                "mean_overall_mastery": portrait["exam_overview"].get("mean_overall_mastery"),
+                "std_overall_mastery": portrait["exam_overview"].get("std_overall_mastery"),
+            },
+            "skill_metrics": [
+                {
+                    "skill_id": skill["skill_id"],
+                    "skill_name": skill["skill_name"],
+                    "mean_value": skill["mean_value"],
+                    "std_value": skill["std_value"],
+                    "student_count": skill["student_count"],
+                    "total_question_count": skill["total_question_count"],
+                    "risk_level": skill["risk_level"],
+                    "evidence_strength": skill["evidence_strength"],
+                }
+                for skill in portrait["skill_metrics"]
+            ],
+            "metadata": {
+                "schema_version": portrait["metadata"]["schema_version"],
+                "algorithm_version": portrait["metadata"]["algorithm_version"],
+                "generated_at": portrait["metadata"]["generated_at"],
+                "source_hash": portrait["metadata"]["source_hash"],
+                "revision_cutoff": portrait["metadata"]["revision_cutoff"],
+            },
+            "version_token": portrait["version_token"],
+        }
 
+        return _json_response(response)
 
-@bp.errorhandler(ApiError)
-def _handle_api_error(exc: ApiError):
-    return _json_response(
-        {"ok": False, "error": {"code": exc.code, "message": exc.message}},
-        status_code=exc.status_code
-    )
+    except ValueError as e:
+        # 业务逻辑错误（如项目不存在、无权限等）
+        raise ApiError(400, str(e), "INVALID_REQUEST")
+    except Exception as e:
+        # 未预期的错误
+        import traceback
+        print(f"Error building group portrait: {traceback.format_exc()}")
+        raise ApiError(500, f"生成群体画像失败: {str(e)}", "INTERNAL_ERROR")
