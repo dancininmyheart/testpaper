@@ -1,0 +1,181 @@
+╔════════════════════════════════════════════════════════════════════════════╗
+║                    PHASE A6 - 精确审核证据 API                             ║
+║                         快速参考卡片                                        ║
+╚════════════════════════════════════════════════════════════════════════════╝
+
+┌─ 完成状态 ─────────────────────────────────────────────────────────────────┐
+│ ✅ Phase A6 完成 (2026-10-13)                                              │
+│ ✅ Git Commit: ed40777                                                     │
+│ ✅ 15/15 测试通过 (100%)                                                    │
+└────────────────────────────────────────────────────────────────────────────┘
+
+┌─ API 端点 ─────────────────────────────────────────────────────────────────┐
+│                                                                            │
+│ 1. 群体画像 API                                                            │
+│    GET /api/portraits/project/{project_id}?subject=math                   │
+│    Headers: Authorization: Bearer <token>                                 │
+│    返回: 项目群体学习画像 (技能指标、元数据、版本令牌)                      │
+│                                                                            │
+│ 2. 证据详情 API                                                            │
+│    GET /api/portraits/evidence/{revision_id}                              │
+│    Headers: Authorization: Bearer <token>                                 │
+│    返回: 冻结的 learning_context + evidence_rows                           │
+│                                                                            │
+└────────────────────────────────────────────────────────────────────────────┘
+
+┌─ 响应格式 ─────────────────────────────────────────────────────────────────┐
+│                                                                            │
+│ 统一响应结构:                                                               │
+│ {                                                                          │
+│   "ok": true,                                                              │
+│   "data": {                                                                │
+│     // 实际数据                                                            │
+│   }                                                                        │
+│ }                                                                          │
+│                                                                            │
+│ 群体画像响应:                                                               │
+│ {                                                                          │
+│   "project_id": "proj_123",                                                │
+│   "scope": {                                                               │
+│     "subject_key": "math",                                                 │
+│     "skill_namespace": "v1"                                                │
+│   },                                                                       │
+│   "skill_metrics": [                                                       │
+│     {                                                                      │
+│       "skill_id": "algebra",                                               │
+│       "group_mean": 0.75,                                                  │
+│       "student_count": 30,                                                 │
+│       "risk_level": "medium"                                               │
+│     }                                                                      │
+│   ],                                                                       │
+│   "metadata": {...}                                                        │
+│ }                                                                          │
+│                                                                            │
+│ 证据详情响应:                                                               │
+│ {                                                                          │
+│   "revision_id": 123,                                                      │
+│   "student_pk": 456,                                                       │
+│   "learning_context": {                                                    │
+│     "subject_key": "math",                                                 │
+│     "scoring_manifest": {...}                                              │
+│   },                                                                       │
+│   "evidence_rows": [...]                                                   │
+│ }                                                                          │
+│                                                                            │
+└────────────────────────────────────────────────────────────────────────────┘
+
+┌─ 测试运行 ─────────────────────────────────────────────────────────────────┐
+│                                                                            │
+│ # 运行所有 Phase A6 测试                                                    │
+│ python -m pytest tests/platform/test_group_portrait_api.py \               │
+│                  tests/platform/test_evidence_detail_api.py -v             │
+│                                                                            │
+│ # 运行单个测试                                                              │
+│ python -m pytest tests/platform/test_evidence_detail_api.py::\             │
+│   TestEvidenceDetailAPI::test_get_evidence_detail_success -v               │
+│                                                                            │
+└────────────────────────────────────────────────────────────────────────────┘
+
+┌─ 核心文件 ─────────────────────────────────────────────────────────────────┐
+│                                                                            │
+│ 生产代码:                                                                   │
+│   backend/api/routers/group_portraits.py         (~170 行)                │
+│   backend/app_context.py                         (修改)                   │
+│   backend/infrastructure/repositories/                                     │
+│     learning_portraits.py                        (修改)                   │
+│                                                                            │
+│ 测试代码:                                                                   │
+│   tests/platform/test_group_portrait_api.py      (~220 行, 8 测试)        │
+│   tests/platform/test_evidence_detail_api.py     (~420 行, 7 测试)        │
+│                                                                            │
+│ 文档:                                                                       │
+│   docs/plans/phase-a6-completion-report.md       (完成报告)               │
+│   docs/plans/PROGRESS-OVERVIEW.md                (总进度)                 │
+│                                                                            │
+└────────────────────────────────────────────────────────────────────────────┘
+
+┌─ 关键技术决策 ─────────────────────────────────────────────────────────────┐
+│                                                                            │
+│ 1. 统一响应格式                                                             │
+│    所有 API 返回 {"ok": true, "data": {...}}                              │
+│                                                                            │
+│ 2. Owner 权限验证                                                           │
+│    Repository 层强制过滤 owner_user_id                                     │
+│                                                                            │
+│ 3. 优雅降级                                                                 │
+│    JSON 解析失败返回 None/空数组，不崩溃                                    │
+│                                                                            │
+│ 4. JSON 字段处理                                                            │
+│    Repository 返回原始 JSON 字符串，API 层负责解析                          │
+│                                                                            │
+└────────────────────────────────────────────────────────────────────────────┘
+
+┌─ 修复的问题 ───────────────────────────────────────────────────────────────┐
+│                                                                            │
+│ ✅ AppContext 缺少 evidence_port                                           │
+│ ✅ get_approved_revision_by_id 缺少 owner_user_id 字段                     │
+│ ✅ API 路由访问不存在的字段 (status, created_at)                            │
+│ ✅ JSON 解析逻辑错误 (重复解析)                                             │
+│ ✅ 测试断言格式错误 (未解包 {"ok": true, "data": {...}})                   │
+│ ✅ 测试中重复 INSERT students (创建辅助函数 _insert_student)                │
+│                                                                            │
+└────────────────────────────────────────────────────────────────────────────┘
+
+┌─ 测试覆盖 ─────────────────────────────────────────────────────────────────┐
+│                                                                            │
+│ 群体画像 API (8 测试):                                                      │
+│   ✅ test_get_project_portrait_success                                     │
+│   ✅ test_get_project_portrait_with_subject_filter                         │
+│   ✅ test_get_project_portrait_insufficient_evidence                       │
+│   ✅ test_get_project_portrait_no_evidence                                 │
+│   ✅ test_get_project_portrait_unauthorized                                │
+│   ✅ test_get_project_portrait_service_unavailable                         │
+│   ✅ test_get_project_portrait_invalid_project                             │
+│   ✅ test_get_project_portrait_internal_error                              │
+│                                                                            │
+│ 证据详情 API (7 测试):                                                      │
+│   ✅ test_get_evidence_detail_requires_auth                                │
+│   ✅ test_get_evidence_detail_success                                      │
+│   ✅ test_get_evidence_detail_not_found                                    │
+│   ✅ test_get_evidence_detail_owner_mismatch                               │
+│   ✅ test_get_evidence_detail_handles_missing_context                      │
+│   ✅ test_get_evidence_detail_handles_invalid_json                         │
+│   ✅ test_get_evidence_detail_json_structure                               │
+│                                                                            │
+└────────────────────────────────────────────────────────────────────────────┘
+
+┌─ 下一步 ───────────────────────────────────────────────────────────────────┐
+│                                                                            │
+│ Phase A7: 审核证据下钻页面 (预计 1-2 天)                                    │
+│                                                                            │
+│ 任务清单:                                                                   │
+│   1. 创建 GroupPortraitPage.tsx (显示群体画像)                             │
+│   2. 点击技能可下钻到学生列表                                               │
+│   3. 点击学生可查看证据详情                                                 │
+│   4. 证据详情页显示 learning_context 和 evidence_rows                      │
+│   5. 支持学科筛选下拉菜单                                                   │
+│   6. 添加导出功能 (CSV/PDF)                                                │
+│   7. 移动端适配                                                             │
+│                                                                            │
+└────────────────────────────────────────────────────────────────────────────┘
+
+┌─ 统计数据 ─────────────────────────────────────────────────────────────────┐
+│                                                                            │
+│ 代码行数:                                                                   │
+│   生产代码: ~170 行                                                         │
+│   测试代码: ~420 行                                                         │
+│   文档: ~600 行                                                             │
+│   总计: ~1,190 行                                                           │
+│                                                                            │
+│ 测试统计:                                                                   │
+│   API 测试: 15 个                                                           │
+│   通过率: 100% (15/15)                                                      │
+│   执行时间: ~3.40s                                                          │
+│                                                                            │
+│ Phase A 总进度: 87.5% (7/8 完成)                                            │
+│                                                                            │
+└────────────────────────────────────────────────────────────────────────────┘
+
+╔════════════════════════════════════════════════════════════════════════════╗
+║  Phase A6 成功完成！后端 API 已完全就绪，可以开始前端页面开发。             ║
+╚════════════════════════════════════════════════════════════════════════════╝
