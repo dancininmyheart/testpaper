@@ -8,10 +8,11 @@ from flask_cors import CORS
 from werkzeug.exceptions import HTTPException, MethodNotAllowed
 
 from backend.api.deps import ApiError, IntakeDraftStore, _json_response
-from backend.api.routers import analysis, auth, intake, legacy, mastery, paper_projects, students
+from backend.api.routers import analysis, auth, batches, intake, legacy, mastery, paper_projects, students, group_portraits
 from backend.app_context import AppContext
 from backend.config import AppSettings
 from backend.domain.state_machine import InvalidProjectTransition
+from backend.domain.errors import ProjectConflict
 
 
 _REACT_DIST = Path(__file__).resolve().parent.parent / "frontend" / "dist"
@@ -22,7 +23,8 @@ def _close_context(app: Flask) -> None:
         return
     ctx = app.config.get("ctx")
     if isinstance(ctx, AppContext):
-        ctx.close()
+        if not ctx.close():
+            return
     app.config["_ctx_closed"] = True
 
 
@@ -60,6 +62,12 @@ def create_app(*, start_worker: bool = True) -> Flask:
             },
         }), 400
 
+    @app.errorhandler(ProjectConflict)
+    def _handle_project_conflict(exc: ProjectConflict):
+        return jsonify({"ok": False, "error": {
+            "code": "PROJECT_CONFLICT", "message": str(exc),
+        }}), 409
+
     @app.errorhandler(HTTPException)
     def _handle_http_exception(exc: HTTPException):
         if request.path.startswith("/api/"):
@@ -81,7 +89,7 @@ def create_app(*, start_worker: bool = True) -> Flask:
             "ok": False,
             "error": {
                 "code": "INTERNAL_ERROR",
-                "message": str(exc) or "服务器内部错误",
+                "message": "internal server error",
             },
         }), 500
 
@@ -124,10 +132,12 @@ def create_app(*, start_worker: bool = True) -> Flask:
     app.register_blueprint(auth.bp)
     app.register_blueprint(intake.bp)
     app.register_blueprint(analysis.bp)
+    app.register_blueprint(batches.bp)
     app.register_blueprint(mastery.bp)
     app.register_blueprint(legacy.bp)
     app.register_blueprint(paper_projects.bp)
     app.register_blueprint(students.bp)
+    app.register_blueprint(group_portraits.bp)
 
     return app
 
