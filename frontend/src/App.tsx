@@ -1,6 +1,7 @@
 import { Routes, Route, Navigate } from "react-router-dom";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { useAuthStore } from "./stores/authStore";
+import { queryClient } from "./stores/queryClient";
 import AppShell from "./components/layout/AppShell";
 import LoginPage from "./pages/LoginPage";
 import Dashboard from "./pages/Dashboard";
@@ -17,12 +18,9 @@ import StudentListPage from "./pages/StudentListPage";
 import StudentDetailPage from "./pages/StudentDetailPage";
 import StudentProjectReportPage from "./pages/StudentProjectReportPage";
 import ProjectReportPage from "./pages/ProjectReportPage";
-
-const queryClient = new QueryClient({
-  defaultOptions: {
-    queries: { retry: 1, staleTime: 10_000, refetchOnWindowFocus: false },
-  },
-});
+import { GroupPortraitPage } from "./pages/GroupPortraitPage";
+import EvidenceDetailPage from "./pages/EvidenceDetailPage";
+import ProjectStudentsPage from "./pages/ProjectStudentsPage";
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const token = useAuthStore((s) => s.token);
@@ -52,6 +50,9 @@ function AppRoutes() {
         <Route path="projects/:id/answers" element={<AnswerReview />} />
         <Route path="projects/:id/scoring" element={<ScoreReview />} />
         <Route path="projects/:id/scoring/:jobId" element={<ScoreReview />} />
+        <Route path="projects/:id/portrait" element={<GroupPortraitPage />} />
+        <Route path="projects/:id/students" element={<ProjectStudentsPage />} />
+        <Route path="evidence/:revisionId" element={<EvidenceDetailPage />} />
         <Route path="students" element={<StudentListPage />} />
         <Route path="students/:studentId" element={<StudentDetailPage />} />
         <Route path="students/:studentId/projects/:projectId" element={<StudentProjectReportPage />} />
