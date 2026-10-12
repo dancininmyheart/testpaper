@@ -32,10 +32,10 @@ def get_project_portrait(project_id: str) -> tuple[dict[str, Any], int]:
 
     try:
         # 调用服务层
-        portrait = ctx.group_portrait_service.build_project_exam_portrait(
+        portrait = ctx.group_portrait_service.get_project_portrait(
             project_id=project_id,
             owner_user_id=user.id,
-            subject_filter=subject_key
+            subject_key=subject_key
         )
 
         # 转换为响应格式
@@ -59,11 +59,10 @@ def get_project_portrait(project_id: str) -> tuple[dict[str, Any], int]:
                     "skill_id": skill["skill_id"],
                     "skill_name": skill["skill_name"],
                     "mean_value": skill["mean_value"],
-                    "std_value": skill["std_value"],
                     "student_count": skill["student_count"],
-                    "total_question_count": skill["total_question_count"],
+                    "total_question_count": skill.get("question_count_total", 0),
                     "risk_level": skill["risk_level"],
-                    "evidence_strength": skill["evidence_strength"],
+                    "evidence_strength": skill.get("evidence_strength", "unknown"),
                 }
                 for skill in portrait["skill_metrics"]
             ],
@@ -87,6 +86,84 @@ def get_project_portrait(project_id: str) -> tuple[dict[str, Any], int]:
         import traceback
         print(f"Error building group portrait: {traceback.format_exc()}")
         raise ApiError(500, f"生成群体画像失败: {str(e)}", "INTERNAL_ERROR")
+
+
+@bp.get("/api/projects/<project_id>/students")
+def get_project_students(project_id: str) -> tuple[dict[str, Any], int]:
+    """获取项目中所有学生的审核记录列表。
+
+    返回每个学生的最新审核记录，包含 revision_id 用于跳转到证据详情页面。
+
+    Args:
+        project_id: 项目 ID
+
+    Returns:
+        students: 学生审核记录列表
+    """
+    ctx = _get_ctx()
+    user, _token = _require_user()
+
+    if not ctx.evidence_port:
+        raise ApiError(503, "证据服务不可用", "SERVICE_UNAVAILABLE")
+
+    try:
+        # 批量获取项目中所有学生的审核证据
+        evidences = ctx.evidence_port.get_project_approved_evidence(
+            project_id=project_id,
+            owner_user_id=user.id,
+            subject_key=None
+        )
+
+        # 转换为学生列表格式（evidences 是 dict[student_pk, evidence_data]）
+        students = []
+        for student_pk, evidence in evidences.items():
+            # 解析 evidence_json 获取总分信息
+            total_score = 0.0
+            max_score = 0.0
+            evidence_json = evidence.get("evidence_json")
+            if evidence_json:
+                # 使用 evidence_rows() 处理 answer_trace/answer_trace_display
+                from backend.application.learning_aggregation import evidence_rows
+                from backend.domain.learning_evidence import graded_score
+
+                rows = evidence_rows(evidence_json)
+                for row in rows:
+                    score_tuple = graded_score(row)
+                    if score_tuple:
+                        s, m, _ = score_tuple
+                        total_score += s
+                        max_score += m
+
+            score_rate = (total_score / max_score * 100) if max_score > 0 else 0
+
+            students.append({
+                "revision_id": evidence["revision_id"],
+                "student_pk": student_pk,
+                "student_id": evidence.get("student_id"),
+                "total_score": total_score,
+                "max_score": max_score,
+                "score_rate": round(score_rate, 1),
+                "reviewed_at": evidence.get("reviewed_at"),
+                "context_hash": evidence.get("context_hash"),
+            })
+
+        # 按 student_id 排序
+        students.sort(key=lambda s: s.get("student_id") or "")
+
+        return _json_response({
+            "project_id": project_id,
+            "students": students,
+            "total_count": len(students),
+        })
+
+    except ApiError:
+        raise
+    except ValueError as e:
+        raise ApiError(400, str(e), "INVALID_REQUEST")
+    except Exception as e:
+        import traceback
+        print(f"Error fetching project students: {traceback.format_exc()}")
+        raise ApiError(500, f"获取学生列表失败: {str(e)}", "INTERNAL_ERROR")
 
 
 @bp.get("/api/portraits/evidence/<int:revision_id>")
@@ -122,24 +199,21 @@ def get_evidence_detail(revision_id: int) -> tuple[dict[str, Any], int]:
         if not evidence:
             raise ApiError(404, "证据不存在或无权限访问", "NOT_FOUND")
 
-        # 解析 learning_context_json
+        # 解析 JSON 字段
         import json
-        learning_context = None
-        if evidence.get("learning_context_json"):
-            try:
-                learning_context = json.loads(evidence["learning_context_json"])
-            except (json.JSONDecodeError, TypeError):
-                # JSON 解析失败，返回 None
-                pass
 
-        # 解析 evidence_json 提取 evidence_rows
-        evidence_rows = []
-        if evidence.get("evidence_json"):
-            try:
-                evidence_data = json.loads(evidence["evidence_json"])
-                evidence_rows = evidence_data.get("evidence", [])
-            except (json.JSONDecodeError, TypeError):
-                pass
+        try:
+            learning_context = json.loads(evidence.get("learning_context_json")) if evidence.get("learning_context_json") else None
+        except (json.JSONDecodeError, TypeError):
+            learning_context = None
+
+        try:
+            evidence_json = json.loads(evidence.get("evidence_json")) if evidence.get("evidence_json") else {}
+        except (json.JSONDecodeError, TypeError):
+            evidence_json = {}
+
+        # 提取 evidence_rows
+        evidence_rows = evidence_json.get("evidence", [])
 
         # 构建响应
         response = {
