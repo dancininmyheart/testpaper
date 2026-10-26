@@ -100,6 +100,11 @@ extract_detailed_text.py
 # Claude Code skills
 skills/
 
+# Project-specific agent skills
+!.agents/
+!.agents/skills/
+!.agents/skills/**
+
 # Similar paper generation module
 Test_to_Test_Paper_Generation/.env
 Test_to_Test_Paper_Generation/api_key.txt
@@ -111,3 +116,15 @@ Test_to_Test_Paper_Generation/demo.pdf
 Test_to_Test_Paper_Generation/extracted_questions.json
 Test_to_Test_Paper_Generation/test.docx
 Test_to_Test_Paper_Generation/test.md
+
+# Local presentation, copyright, and scratch deliverables
+/.scratch/
+/.lark-slides/
+/slides/
+/generate_ppt.py
+/generate_ppt_enhanced.py
+/Testpaper_Platform_*.pptx
+/软件著作权申请资料/
+
+# Generated browser-test evidence
+/frontend/tests/browser/artifacts/
