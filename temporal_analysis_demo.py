@@ -1,12 +1,11 @@
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Any, Dict, List, Sequence
 
-from mastery_engine import EngineConfig, MasteryStore, ingest_records
+from backend.domain.mastery_events import utc_timestamp
+from mastery_engine import EngineConfig, MasteryStore, ingest_event_records, ingest_records, positive_id, utc_now
 
 
-DEFAULT_DB_PATH = "mastery.db"
 DEFAULT_RECENT_LIMIT = 20
 MAX_RECENT_LIMIT = 100
 
@@ -50,13 +49,6 @@ def _parse_recent_limit(payload: Dict[str, Any]) -> int:
     return max(1, min(MAX_RECENT_LIMIT, value))
 
 
-def _parse_db_path(payload: Dict[str, Any]) -> Path:
-    raw = payload.get("db_path", DEFAULT_DB_PATH)
-    if not isinstance(raw, str) or not raw.strip():
-        raise ValueError("db_path must be a non-empty string")
-    return Path(raw.strip())
-
-
 def _level(mastery: float) -> str:
     if mastery >= 0.9:
         return "mastered"
@@ -85,22 +77,47 @@ def _format_skills(rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return skills
 
 
-def run_temporal_demo(payload: Dict[str, Any]) -> Dict[str, Any]:
+def _parse_event_query(payload: Dict[str, Any]) -> dict[str, Any]:
+    if any(payload.get(key) is not None for key in ("data_version", "config_hash")):
+        raise ValueError("temporal queries use the committed receipt version/config; use the read API for historical selection")
+    at = payload.get("as_of")
+    return {"as_of": utc_timestamp(at if at is not None else utc_now().isoformat(), "as_of")}
+
+
+def run_temporal_demo(payload: Dict[str, Any], *, store: MasteryStore, student_pk: int,
+                      actor_user_id: int | None = None, event_ledger_enabled: bool = False,
+                      default_config: EngineConfig | None = None) -> Dict[str, Any]:
+    """Run for an identity already verified by a trusted local caller.
+
+    Database paths in payloads are intentionally ignored; ownership of the
+    injected store remains with the caller.
+    """
     if not isinstance(payload, dict):
         raise ValueError("payload must be a JSON object")
 
     records = _parse_records(payload)
     student_id = _extract_single_student_id(records)
     recent_limit = _parse_recent_limit(payload)
-    db_path = _parse_db_path(payload)
-
-    store = MasteryStore(db_path)
-    try:
-        ingest_result = ingest_records(store, records, EngineConfig())
-        skills = _format_skills(store.list_student_mastery(student_id))
-        recent_changes = store.list_recent_changes(student_id, limit=recent_limit)
-    finally:
-        store.close()
+    student_pk = positive_id(student_pk, "student_pk")
+    query = _parse_event_query(payload) if event_ledger_enabled else {}
+    if event_ledger_enabled:
+        actor_user_id = positive_id(actor_user_id, "actor_user_id")
+    trusted_records = []
+    for record in records:
+        if "student_pk" in record and positive_id(record["student_pk"], "student_pk") != student_pk:
+            raise ValueError("record conflicts with trusted student identity")
+        trusted_records.append(dict(record, student_pk=student_pk))
+    if event_ledger_enabled:
+        from mastery_api import MasteryApiService
+        ingest_result = ingest_event_records(store, trusted_records, default_config, actor_user_id=actor_user_id)
+        api = MasteryApiService(store._db, owner_user_id=store.owner_user_id, event_ledger_enabled=True,
+                               default_config=default_config)
+        view = api.get_student_mastery(student_id, recent_limit, student_pk=student_pk, **query,
+                                       data_version=ingest_result["data_version"], config_hash=ingest_result["config_hash"])
+        return {**ingest_result, **view}
+    ingest_result = ingest_records(store, trusted_records, default_config or EngineConfig())
+    skills = _format_skills(store.list_student_mastery(student_pk))
+    recent_changes = store.list_recent_changes(student_pk, limit=recent_limit)
 
     return {
         "student_id": student_id,

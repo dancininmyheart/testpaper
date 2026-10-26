@@ -248,13 +248,13 @@ def dedupe_review_images(ctx: Any, images: list[dict[str, Any]]) -> list[dict[st
     return output
 
 
-def build_mineru_review_payload(ctx: Any, project_id: str, questions_raw: list[dict[str, Any]]) -> dict[str, Any]:
+def build_mineru_review_payload(ctx: Any, project_id: str, questions_raw: list[dict[str, Any]], *, canonical: bool = False) -> dict[str, Any]:
     question_images = ctx.paper_repo.get_question_images(project_id)
     ref_answers = ctx.paper_repo.get_reference_answers(project_id)
     files = ctx.paper_repo.list_project_files(project_id)
-    project = ctx.paper_service.get_project(project_id)
-    answer_key_source = str(getattr(project, "answer_key_source", "") or "")
-    artifact_dir = ctx.paper_repo.get_mineru_artifact_dir(project_id)
+    project = ctx.paper_repo.get_project(project_id) or {}
+    answer_key_source = str(project.get("answer_key_source") or "")
+    artifact_dir = None if canonical else ctx.paper_repo.get_mineru_artifact_dir(project_id)
     artifact_images = load_mineru_cached_image_lookup(artifact_dir) if artifact_dir else {}
     answer_by_qid: dict[str, dict] = {}
     for answer in ref_answers:
@@ -327,9 +327,15 @@ def build_mineru_review_payload(ctx: Any, project_id: str, questions_raw: list[d
         page_idx = q.get("page_index", 0)
         if not isinstance(page_idx, int):
             page_idx = 0
-        paper_file = paper_page_files[page_idx] if page_idx < len(paper_page_files) else None
+        paper_file = paper_page_files[page_idx] if 0 <= page_idx < len(paper_page_files) else None
 
         content = str(q.get("content_markdown") or q.get("content") or "")
+
+        for sub in q.get("sub_questions") or []:
+            if isinstance(sub, dict):
+                text = str(sub.get("sub_text") or sub.get("content") or "").strip()
+                if text and text not in content:
+                    content += "\n" + text
 
         options = q.get("options")
         if isinstance(options, dict) and options:
@@ -348,6 +354,9 @@ def build_mineru_review_payload(ctx: Any, project_id: str, questions_raw: list[d
             "question_id": qid,
             "question_no": q.get("question_no", ""),
             "question_type": q.get("question_type", "unknown"),
+            "parent_question_id": q.get("parent_question_id"),
+            "options": q.get("options", {}),
+            "sub_questions": q.get("sub_questions", []),
             "content": content,
             "max_score": q.get("max_score"),
             "page_index": page_idx,
@@ -370,9 +379,12 @@ def build_mineru_review_payload(ctx: Any, project_id: str, questions_raw: list[d
                 {"id": f.get("id"), "file_name": f.get("file_name"), "page_index": idx}
                 for idx, f in enumerate(paper_page_files)
             ],
-            "answer_key_pages": [],
+            "answer_key_pages": [
+                {"id": f.get("id"), "file_name": f.get("file_name"), "page_index": idx}
+                for idx, f in enumerate(f for f in files if f.get("category") == "answer_key_files")
+            ],
         },
-        "source": "mineru",
+        "source": "mineru" if artifact_dir or project.get("mineru_artifact_dir") else "database",
     }
 
 

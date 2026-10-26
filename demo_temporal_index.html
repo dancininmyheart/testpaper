@@ -204,6 +204,7 @@
     }
 
     function fmtNum(value, digits = 4) {
+      if (value === null || value === undefined || value === "") return "-";
       const n = Number(value);
       if (!Number.isFinite(n)) return "-";
       return n.toFixed(digits);
@@ -220,6 +221,9 @@
         records: [
           {
             student_id: "S001",
+            event_id: "temporal-sample-S001-20260301-Q1001-attempt1",
+            revision: 1,
+            expected_revision: 0,
             timestamp: "2026-03-01T09:30:00+08:00",
             problem_id: "Q-1001",
             source_type: "exam",
@@ -237,6 +241,9 @@
           },
           {
             student_id: "S001",
+            event_id: "temporal-sample-S001-20260315-Q1002-attempt1",
+            revision: 1,
+            expected_revision: 0,
             timestamp: "2026-03-15T10:05:00+08:00",
             problem_id: "Q-1002",
             source_type: "practice",

@@ -100,28 +100,34 @@ def test_frontend_supports_reusable_student_run_reviews():
 def test_frontend_displays_latest_student_state_after_score_approval():
     student_api_source = Path("frontend/src/api/students.ts").read_text(encoding="utf-8")
     student_detail_source = Path("frontend/src/pages/StudentDetailPage.tsx").read_text(encoding="utf-8")
+    students_hooks_source = Path("frontend/src/hooks/useStudents.ts").read_text(encoding="utf-8")
     score_source = Path("frontend/src/pages/ScoreReview.tsx").read_text(encoding="utf-8")
 
     assert "StudentStateSnapshot" in student_api_source
     assert "getStudentState" in student_api_source
     assert "rebuildStudentState" in student_api_source
     assert "/state:rebuild" in student_api_source
-    assert "getStudentState" in student_detail_source
-    assert 'queryKey: ["student-state", studentId]' in student_detail_source
+    # The page now consumes a hook; the hook owns the query key.
+    assert "useStudentState" in student_detail_source
+    assert ("getStudentState" in student_detail_source) or ("getStudentState" in students_hooks_source)
     assert "薄弱知识点" in student_detail_source
     assert "数学素养" in student_detail_source
     assert 'queryClient.invalidateQueries({ queryKey: ["student-state"' in score_source
 
 
 def test_frontend_score_review_derives_score_from_deducted_score():
-    source = Path("frontend/src/components/report/normalizeAnalysisReport.ts").read_text(encoding="utf-8")
-
-    assert "resolveQuestionScore" in source
-    assert "deducted_score" in source
-    assert "lost_score" in source
-    assert "maxScore - deductedScore" in source
-    assert "is_correct" in source
-    assert "acc.score += scoreInfo.score ?? 0" in source
+    # Exercise the real normalizer: inferred partial credit remains counted,
+    # while missing/ungradable candidates are excluded from confirmed points.
+    import subprocess
+    import shutil
+    import pytest
+    if not shutil.which("node") or not Path("frontend/node_modules/vite").exists():
+        pytest.skip("normalizer behavior is covered by the separate Node frontend quality gate")
+    subprocess.run(
+        ["node", "--test", "--test-name-pattern=score fallback|unobserved and ungradable",
+         "tests/report-normalizer.test.mjs"], cwd="frontend", check=True,
+        capture_output=True, text=True, encoding="utf-8",
+    )
 
 
 def test_project_workspace_supports_return_to_grading():

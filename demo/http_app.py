@@ -1,4 +1,4 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 import argparse
 import json
@@ -19,10 +19,8 @@ try:
     )
     from .service import (
         DemoService,
-        _TEMPORAL_IMPORT_ERROR,
         _build_export_payload,
         _build_export_pdf_bytes,
-        run_temporal_demo,
     )
 except ImportError:  # pragma: no cover - script execution fallback
     from demo.http_utils import (  # type: ignore[no-redef]
@@ -34,10 +32,8 @@ except ImportError:  # pragma: no cover - script execution fallback
     )
     from demo.service import (  # type: ignore[no-redef]
         DemoService,
-        _TEMPORAL_IMPORT_ERROR,
         _build_export_payload,
         _build_export_pdf_bytes,
-        run_temporal_demo,
     )
 
 
@@ -130,9 +126,11 @@ def make_handler(service: DemoService):
                     )
                     return
                 elif path == "/api/demo/temporal/run":
-                    if run_temporal_demo is None:
-                        raise RuntimeError(f"temporal demo unavailable: {_TEMPORAL_IMPORT_ERROR}")
-                    result = run_temporal_demo(payload)
+                    _json_response(self, 403, {
+                        "ok": False,
+                        "error": "Use the authenticated Flask temporal API with MasteryService student scope",
+                    })
+                    return
                 else:
                     _json_response(self, 404, {"detail": "not found"})
                     _terminal_log(f"[http] path={path} method=POST status=404 elapsed_ms={round((perf_counter() - request_started) * 1000, 1)}")

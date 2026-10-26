@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useParams, Link } from "react-router-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { getProject, getProjectReview, generateReferenceAnswers, approveReferenceAnswers, type ModelProfiles } from "../api/projects";
@@ -24,6 +24,7 @@ const REFERENCE_STATUS_LABELS: Record<string, string> = {
   generated_fallback: "AI 补齐",
   generated: "AI 生成",
   missing: "未提取",
+  legacy_unknown: "历史来源未标记",
 };
 
 const REFERENCE_STATUS_STYLES: Record<string, string> = {
@@ -38,14 +39,17 @@ export default function AnswerReview() {
   const queryClient = useQueryClient();
   const [selectedModelMode, setSelectedModelMode] = useState<ModelMode>("standard");
   const selectedProfiles = MODEL_PROFILE_MODES[selectedModelMode];
+  const [awaitingGeneration, setAwaitingGeneration] = useState(false);
+  const previousStatus = useRef<string>();
 
-  const { data: project } = useQuery({
+  const { data: project, error: projectError } = useQuery({
     queryKey: ["project", id],
     queryFn: () => getProject(id!),
     enabled: !!id,
+    refetchInterval: (query) => query.state.data?.status === "generating_answers" ? 2000 : false,
   });
 
-  const { data: review, isLoading } = useQuery({
+  const { data: review, isLoading, isFetching: refreshingReview, error: reviewError } = useQuery({
     queryKey: ["review", id],
     queryFn: () => getProjectReview(id!),
     enabled: !!id,
@@ -53,20 +57,47 @@ export default function AnswerReview() {
 
   const genMut = useMutation({
     mutationFn: () => generateReferenceAnswers(id!, selectedProfiles),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["project", id] }),
+    onMutate: () => setAwaitingGeneration(true),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ["project", id] });
+      // The worker may finish before the first project refresh.
+      await queryClient.invalidateQueries({ queryKey: ["review", id] });
+    },
+    onSettled: () => setAwaitingGeneration(false),
   });
 
+  useEffect(() => {
+    if (previousStatus.current === "generating_answers" && project?.status && project.status !== "generating_answers") {
+      void queryClient.invalidateQueries({ queryKey: ["review", id] });
+    }
+    previousStatus.current = project?.status;
+  }, [project?.status, id, queryClient]);
+
   const approveMut = useMutation({
-    mutationFn: () => approveReferenceAnswers(id!),
+    mutationFn: () => approveReferenceAnswers(id!, review?.reference_manifest_hash),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["project", id] });
       queryClient.invalidateQueries({ queryKey: ["review", id] });
     },
+    onError: () => { void queryClient.invalidateQueries({ queryKey: ["review", id] }); },
   });
 
-  const questions = (review?.questions || []) as Array<Record<string, unknown>>;
-  const canGenerateReferenceAnswers = project?.status === "ready" || project?.status === "review_answers";
-  const canApproveReferenceAnswers = project?.status === "review_answers";
+  const parentQuestions = review?.questions || [];
+  const references = review?.reference_answers;
+  const questions: Array<Record<string, unknown>> = references ? references.map((ref) => {
+    const parent = parentQuestions.find((q) => q.question_id === ref.question_id) || {};
+    const subQuestions = Array.isArray(parent.sub_questions) ? parent.sub_questions as Array<Record<string, unknown>> : [];
+    const sub = subQuestions.find((q) => q.sub_question_id === ref.sub_question_id);
+    return { ...parent, question_id: ref.question_id, sub_question_id: ref.sub_question_id,
+      question_no: `${parent.question_no || ref.question_id}${ref.sub_question_id ? ` (${ref.sub_question_id})` : ""}`,
+      content: [parent.content, sub?.content || sub?.question_text].filter(Boolean).join("\n"),
+      reference_answer: ref, reference_answer_status: ref.reference_source || "legacy_unknown" };
+  }) : parentQuestions;
+  const isGenerating = awaitingGeneration || genMut.isPending || project?.status === "generating_answers";
+  const canGenerateReferenceAnswers = !isGenerating && (project?.status === "ready" || project?.status === "review_answers" || project?.status === "error");
+  const canApproveReferenceAnswers = !isGenerating && !refreshingReview && !reviewError && review?.reference_manifest_hash !== null && project?.status === "review_answers";
+  const actionError = genMut.error?.message || approveMut.error?.message || projectError?.message || reviewError?.message ||
+    (!isGenerating && project?.status === "error" ? project.error_message || "参考答案生成失败，请重试。" : "");
 
   if (isLoading) {
     return (
@@ -131,6 +162,9 @@ export default function AnswerReview() {
           )}
         </div>
       </div>
+
+      {isGenerating && <div role="status" className="rounded-xl border border-indigo-100 bg-indigo-50 px-4 py-3 text-sm text-indigo-700">参考答案生成中，完成后将自动更新。</div>}
+      {actionError && <div role="alert" className="rounded-xl border border-rose-100 bg-rose-50 px-4 py-3 text-sm text-rose-700">{actionError}</div>}
 
       {/* 模型参数配置 */}
       <div className="bg-white border border-slate-200/80 rounded-2xl p-4 shadow-[0_2px_12px_rgba(0,0,0,0.015)] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
@@ -201,7 +235,7 @@ export default function AnswerReview() {
             
             return (
               <div
-                key={q.question_id as string}
+                key={JSON.stringify([q.question_id, q.sub_question_id || ""])}
                 className="bg-white border border-slate-200/80 rounded-2xl p-5 shadow-[0_2px_12px_rgba(0,0,0,0.015)] space-y-4 hover:shadow-premium transition-all duration-300"
               >
                 {/* 题干展示 (支持 LaTeX) */}
@@ -215,6 +249,9 @@ export default function AnswerReview() {
 
                 {/* 答案卡片 (支持 LaTeX) */}
                 <div className="space-y-3 pt-2">
+                  {typeof ref?.review_status === "string" && <p className="text-xs text-slate-500">
+                    {ref.review_status === "approved" ? "已审核" : ref.review_status === "conflict" ? "存在冲突，需重新审核" : "待审核"}
+                  </p>}
                   <div className="text-[10px] font-bold text-slate-400 uppercase tracking-wider flex items-center gap-1">
                     <Sparkles className="w-3.5 h-3.5 text-primary" />
                     <span>大模型结构化答案</span>

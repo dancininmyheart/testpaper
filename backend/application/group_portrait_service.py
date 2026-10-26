@@ -117,7 +117,10 @@ class GroupPortraitService:
             evidence_json = evidence["evidence_json"]
             rows = extract_evidence_rows(evidence_json)
 
-            observations, excluded, scale_policy = build_exam_skill_observations(rows)
+            observations, excluded, scale_policy = build_exam_skill_observations(
+                rows,
+                skill_name_resolver=None  # 暂时不使用自定义名称解析
+            )
 
             student_observations[student_pk] = observations
             all_excluded.extend(excluded)

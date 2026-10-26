@@ -12,6 +12,7 @@ from backend.application.project_state_service import ProjectStateService
 from backend.infrastructure.repositories import PaperRepository
 from backend.infrastructure.security import make_job_id
 from backend.infrastructure.storage import LocalFileStorage
+from backend.domain.errors import ProjectConflict
 
 
 def _mime_guess(file_name: str, content_type: str | None) -> str:
@@ -71,8 +72,10 @@ class PaperService:
         storage: LocalFileStorage,
         audit: AuditService,
         state_service: ProjectStateService,
+        require_reference_manifest: bool = False,
     ):
         self.paper_repo = paper_repo
+        self.require_reference_manifest = require_reference_manifest
         self.storage = storage
         self.audit = audit
         self.state_service = state_service
@@ -105,75 +108,39 @@ class PaperService:
         *,
         project_id: str,
         upload_groups: dict[str, list[tuple[str, bytes, str | None]]],
-    ) -> None:
-        for category, files in upload_groups.items():
-            for index, (file_name, content, content_type) in enumerate(files, start=1):
-                saved = self.storage.save_job_file(
-                    job_id=project_id,
-                    category=category,
-                    original_name=file_name,
-                    content=content,
-                    content_type=content_type,
-                    index=index,
-                )
-                self.paper_repo.add_project_file(
-                    project_id=project_id,
-                    category=saved.category,
-                    file_name=saved.file_name,
-                    local_path=saved.local_path,
-                    content_type=saved.content_type,
-                    size_bytes=saved.size_bytes,
-                )
+    ) -> list:
+        project = self.paper_repo.get_project_access(project_id)
+        if project is None:
+            raise ValueError("project not found")
+        saved_files = []
+        try:
+            for category, files in upload_groups.items():
+                for index, (file_name, content, content_type) in enumerate(files, start=1):
+                    saved_files.append(self.storage.save_job_file(
+                        job_id=project_id, category=category, original_name=file_name,
+                        content=content, content_type=content_type, index=index,
+                    ))
+            with self.paper_repo.db.transaction():
+                current = self.paper_repo.get_project_access(project_id)
+                if current != project or self.paper_repo.count_active_jobs_for_project(project_id):
+                    raise ProjectConflict("project changed while uploading; refresh and retry")
+                for saved in saved_files:
+                    self.paper_repo.add_project_file(
+                        project_id=project_id, category=saved.category, file_name=saved.file_name,
+                        local_path=saved.local_path, content_type=saved.content_type, size_bytes=saved.size_bytes,
+                    )
+            return saved_files
+        except BaseException:
+            self.storage.delete_files(saved.local_path for saved in saved_files)
+            raise
 
     def get_project(self, project_id: str) -> PaperProjectView | None:
-        project = self.paper_repo.get_project(project_id)
-        if project is None:
-            return None
-        questions = self.paper_repo.get_questions(project_id)
-        ref_answers = self.paper_repo.get_reference_answers(project_id)
-        return PaperProjectView(
-            project_id=project["project_id"],
-            title=project.get("title", ""),
-            subject=project.get("subject", ""),
-            grade=project.get("grade", ""),
-            status=project.get("status", "draft"),
-            student_count=project.get("student_count", 0),
-            paper_page_count=project.get("paper_page_count", 0),
-            answer_key_source=project.get("answer_key_source", ""),
-            error_message=project.get("error_message"),
-            question_count=len(questions),
-            reference_answer_count=len(ref_answers),
-            created_by=project.get("created_by", 0),
-            created_at=project.get("created_at", ""),
-            updated_at=project.get("updated_at", ""),
-        )
+        project = self.paper_repo.get_project_summary(project_id)
+        return PaperProjectView(**project) if project else None
 
     def list_projects(self, *, role: str, user_id: int, limit: int) -> list[PaperProjectView]:
-        if role == "admin":
-            projects = self.paper_repo.list_projects(limit=limit, created_by=None)
-        else:
-            projects = self.paper_repo.list_projects(limit=limit, created_by=user_id)
-        result: list[PaperProjectView] = []
-        for proj in projects:
-            questions = self.paper_repo.get_questions(proj["project_id"])
-            ref_answers = self.paper_repo.get_reference_answers(proj["project_id"])
-            result.append(PaperProjectView(
-                project_id=proj["project_id"],
-                title=proj.get("title", ""),
-                subject=proj.get("subject", ""),
-                grade=proj.get("grade", ""),
-                status=proj.get("status", "draft"),
-                student_count=proj.get("student_count", 0),
-                paper_page_count=proj.get("paper_page_count", 0),
-                answer_key_source=proj.get("answer_key_source", ""),
-                error_message=proj.get("error_message"),
-                question_count=len(questions),
-                reference_answer_count=len(ref_answers),
-                created_by=proj.get("created_by", 0),
-                created_at=proj.get("created_at", ""),
-                updated_at=proj.get("updated_at", ""),
-            ))
-        return result
+        projects = self.paper_repo.list_project_summaries(limit=limit, created_by=None if role == "admin" else user_id)
+        return [PaperProjectView(**project) for project in projects]
 
     def build_payload_for_answer_generation(
         self,
@@ -279,9 +246,17 @@ class PaperService:
         *,
         project_id: str,
         actor_user_id: int | None = None,
+        expected_manifest_hash: str | None = None,
     ) -> None:
         """User approves generated reference answers."""
-        self.state_service.transition(project_id, "ready", actor_user_id=actor_user_id)
+        if self.require_reference_manifest and not expected_manifest_hash:
+            raise ValueError("expected_manifest_hash is required")
+        with self.paper_repo.db.transaction():
+            current = self.paper_repo.reference_manifest_hash(project_id)
+            self.paper_repo.approve_reference_manifest(project_id, actor_user_id=actor_user_id,
+                                                       expected_manifest_hash=expected_manifest_hash or current)
+            self.state_service.transition(project_id, "ready", actor_user_id=actor_user_id,
+                                          expected_status="review_answers")
 
     def approve_recognition_and_transition(
         self,
@@ -370,11 +345,50 @@ class PaperService:
         actor_user_id: int | None = None,
     ) -> None:
         """User approves extracted questions. Optional edits applied before finalizing."""
-        if updated_questions:
-            self.paper_repo.save_questions(project_id=project_id, questions=updated_questions)
-        ref_answers = self.paper_repo.get_reference_answers(project_id)
-        target_status = "review_answers" if ref_answers else "ready"
-        self.state_service.transition(project_id, target_status, actor_user_id=actor_user_id)
+        with self.paper_repo.db.transaction():
+            questions = self.paper_repo.get_questions(project_id)
+            if updated_questions:
+                by_id = {q["question_id"]: q for q in questions}
+                for edited in updated_questions:
+                    qid = edited.get("question_id")
+                    if qid not in by_id:
+                        raise ValueError("unknown question_id")
+                    previous = by_id[qid]
+                    raw = {**previous.get("raw", {}), **edited.get("raw", {})}
+                    for key in ("options", "sub_questions", "image_refs", "matched_image_ids"):
+                        if key in edited:
+                            raw[key] = edited[key]
+                    previous.update(edited)
+                    previous["raw"] = raw
+                self.paper_repo.save_questions(project_id=project_id, questions=questions)
+            ref_answers = self.paper_repo.get_reference_answers(project_id)
+            target_status = "review_answers" if ref_answers else "ready"
+            self.state_service.transition(project_id, target_status, actor_user_id=actor_user_id,
+                                          expected_status="review_questions")
+
+    def get_review(self, project_id: str) -> dict[str, Any]:
+        with self.paper_repo.db.transaction():
+            return self._get_review(project_id)
+
+    def _get_review(self, project_id: str) -> dict[str, Any]:
+        from backend.application.paper_project_artifacts import (
+            build_mineru_review_payload, read_mineru_artifact_questions,
+        )
+        questions = self.paper_repo.get_questions(project_id)
+        if questions:
+            canonical = []
+            for question in questions:
+                item = {**question.get("raw", {}), **question}
+                item["content_markdown"] = self._stored_question_text(question)
+                canonical.append(item)
+            payload = build_mineru_review_payload(self, project_id, canonical, canonical=True)
+        else:
+            artifact_dir = self.paper_repo.get_mineru_artifact_dir(project_id)
+            raw = read_mineru_artifact_questions(artifact_dir) if artifact_dir else []
+            payload = build_mineru_review_payload(self, project_id, raw)
+        payload["reference_answers"] = self.paper_repo.get_reference_answers(project_id)
+        payload["reference_manifest_hash"] = self.paper_repo.reference_manifest_hash(project_id)
+        return payload
 
     @staticmethod
     def _question_lookup_key(value: Any) -> str:
@@ -511,33 +525,40 @@ class PaperService:
         self.paper_repo.update_project_data(project_id, score_review_data=data)
         self.state_service.transition(project_id, target_status, actor_user_id=actor_user_id)
 
-    def get_score_review_data(self, project_id: str) -> dict[str, Any]:
+    def _raw_score_review(self, project_id: str) -> dict[str, Any]:
         project = self.paper_repo.get_project(project_id)
-        if project is None:
-            return {}
-        raw = project.get("score_review_data")
+        raw = project.get("score_review_data") if project else None
         if isinstance(raw, str):
             try:
-                parsed = json.loads(raw)
+                raw = json.loads(raw)
             except (json.JSONDecodeError, TypeError):
                 return {}
-            if not isinstance(parsed, dict):
-                return {}
-            return self._enrich_report_question_text(project_id=project_id, report=parsed)
-        if not isinstance(raw, dict):
-            return {}
-        return self._enrich_report_question_text(project_id=project_id, report=raw)
+        return raw if isinstance(raw, dict) else {}
+
+    def get_score_review_data(self, project_id: str) -> dict[str, Any]:
+        from backend.domain.learning_evidence import canonical_payload_hash
+        raw = self._raw_score_review(project_id)
+        enriched = self._enrich_report_question_text(project_id=project_id, report=raw)
+        return dict(enriched, result_hash=canonical_payload_hash(raw))
 
     def approve_scores_and_finalize(
-        self,
-        *,
-        project_id: str,
-        report_data: dict[str, Any],
-        actor_user_id: int | None = None,
+        self, *, project_id: str, report_data: dict[str, Any], actor_user_id: int | None = None,
+        expected_result_hash: str | None = None, score_overrides: list | None = None,
     ) -> None:
-        """User approves scores, save final report."""
-        self.paper_repo.save_final_report(project_id, report_data=report_data)
-        self.state_service.transition(project_id, "completed", actor_user_id=actor_user_id)
+        from backend.domain.learning_evidence import canonical_payload_hash
+        from backend.domain.score_review import apply_score_overrides
+        from backend.infrastructure.repositories import now_iso
+        from backend.domain.errors import ProjectConflict
+        with self.paper_repo.db.transaction():
+            raw = self._raw_score_review(project_id)
+            if score_overrides and not expected_result_hash:
+                raise ValueError("expected_result_hash is required for score overrides")
+            if expected_result_hash is not None and canonical_payload_hash(raw) != expected_result_hash:
+                raise ProjectConflict("report changed; refresh and review again")
+            approved = apply_score_overrides(raw, score_overrides, reviewed_by=actor_user_id, reviewed_at=now_iso()) if score_overrides else raw
+            self.paper_repo.update_project_data(project_id, score_review_data=approved)
+            self.paper_repo.save_final_report(project_id, report_data=self._enrich_report_question_text(project_id=project_id, report=approved))
+            self.state_service.transition(project_id, "completed", actor_user_id=actor_user_id, expected_status="review_scores")
 
     def get_final_report(self, project_id: str) -> dict[str, Any]:
         project = self.paper_repo.get_project(project_id)
@@ -553,15 +574,16 @@ class PaperService:
 
     def delete_project(self, *, project_id: str, actor_user_id: int) -> bool:
         """Delete a project and log the action."""
-        deleted = self.paper_repo.delete_project(project_id)
-        if deleted:
-            self.audit.log(
-                actor_user_id=actor_user_id,
-                action="paper_project_deleted",
-                target_type="paper_project",
-                target_id=project_id,
-                detail={},
-            )
+        with self.paper_repo.db.transaction():
+            deleted = self.paper_repo.delete_project(project_id)
+            if deleted:
+                self.audit.log(
+                    actor_user_id=actor_user_id,
+                    action="paper_project_deleted",
+                    target_type="paper_project",
+                    target_id=project_id,
+                    detail={},
+                )
         return deleted
 
     def build_student_payload_override(

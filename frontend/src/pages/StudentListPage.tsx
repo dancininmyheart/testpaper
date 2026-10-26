@@ -1,7 +1,11 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { createStudent, listStudents, updateStudent, type StudentData } from "../api/students";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { updateStudent, type StudentData } from "../api/students";
+import {
+  useCreateStudent,
+  useStudents,
+} from "../hooks/useStudents";
 import Button from "../components/ui/Button";
 import EmptyState from "../components/layout/EmptyState";
 import {
@@ -20,8 +24,8 @@ import {
 } from "lucide-react";
 
 export default function StudentListPage() {
-  const queryClient = useQueryClient();
-  const { data: students = [], isLoading } = useQuery({ queryKey: ["students"], queryFn: listStudents });
+  const { data: students = [], isLoading } = useStudents();
+  const createMut = useCreateStudent();
   const [studentId, setStudentId] = useState("");
   const [name, setName] = useState("");
   const [grade, setGrade] = useState("");
@@ -29,24 +33,26 @@ export default function StudentListPage() {
   const [editDraft, setEditDraft] = useState({ name: "", grade: "" });
   const [error, setError] = useState<string | null>(null);
 
-  const createMut = useMutation({
-    mutationFn: () => createStudent({ student_id: studentId.trim(), name: name.trim(), grade: grade.trim() }),
-    onSuccess: () => {
-      setStudentId("");
-      setName("");
-      setGrade("");
-      setError(null);
-      queryClient.invalidateQueries({ queryKey: ["students"] });
-    },
-    onError: (err: any) => setError(err?.message || "新增学生失败"),
-  });
+  const handleCreate = () => {
+    createMut.mutate(
+      { student_id: studentId.trim(), name: name.trim(), grade: grade.trim() },
+      {
+        onSuccess: () => {
+          setStudentId("");
+          setName("");
+          setGrade("");
+          setError(null);
+        },
+        onError: (err: any) => setError(err?.message || "新增学生失败"),
+      },
+    );
+  };
 
   const updateMut = useMutation({
     mutationFn: (student: StudentData) => updateStudent(student.student_id, editDraft),
     onSuccess: () => {
       setEditingId(null);
       setError(null);
-      queryClient.invalidateQueries({ queryKey: ["students"] });
     },
     onError: (err: any) => setError(err?.message || "编辑学生失败"),
   });
@@ -115,7 +121,7 @@ export default function StudentListPage() {
 
           <Button
             variant="primary"
-            onClick={() => createMut.mutate()}
+            onClick={handleCreate}
             disabled={!studentId.trim() || !name.trim() || createMut.isPending}
             className="w-full h-full py-2.5 rounded-xl shadow-premium flex items-center justify-center gap-1.5"
           >
@@ -245,7 +251,7 @@ export default function StudentListPage() {
                       className="rounded-lg py-1.5 text-primary hover:bg-primary-light flex items-center gap-1.5 group/btn"
                     >
                       <Eye className="w-3.5 h-3.5" />
-                      <span>学情报告</span>
+                      <span>历史分析报告</span>
                       <ArrowRight className="w-3.5 h-3.5 transition-transform duration-200 group-hover/btn:translate-x-0.5" />
                     </Button>
                   </Link>

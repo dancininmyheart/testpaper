@@ -76,8 +76,8 @@ def analysis_retry_job(job_id: str) -> Response:
     user, _ = _require_user("teacher", "admin")
     _require_job_access(user, job_id)
     try:
-        updated = ctx.analysis_service.retry_job(job_id=job_id, actor_user_id=user.id)
-    except ValueError as exc:
+        updated = ctx.project_command_service.retry_job(job_id=job_id, actor_user_id=user.id)
+    except (ValueError, LookupError, FileNotFoundError) as exc:
         raise ApiError(status_code=400, message=str(exc)) from exc
     return _json_response(updated)
 

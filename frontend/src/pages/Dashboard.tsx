@@ -1,14 +1,10 @@
 import { Link } from "react-router-dom";
-import { useQuery } from "@tanstack/react-query";
 import { FolderKanban, CheckCircle2, RefreshCw, BarChart3, Plus, ArrowRight } from "lucide-react";
-import { listProjects } from "../api/projects";
+import { useProjects } from "../hooks/useProjects";
 import Button from "../components/ui/Button";
 
 export default function Dashboard() {
-  const { data: projects = [], isLoading } = useQuery({
-    queryKey: ["projects"],
-    queryFn: listProjects,
-  });
+  const { data: projects = [], isLoading } = useProjects();
 
   const completed = projects.filter((p) => p.status === "completed").length;
   const inProgress = projects.filter((p) => p.status !== "completed" && p.status !== "draft").length;

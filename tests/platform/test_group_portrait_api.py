@@ -4,12 +4,14 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from backend.application.group_portrait_service import GroupPortraitService
+
 
 @pytest.fixture
 def mock_group_portrait_service():
     """Mock GroupPortraitService。"""
-    service = MagicMock()
-    service.build_project_exam_portrait.return_value = {
+    service = MagicMock(spec=GroupPortraitService)
+    service.get_project_portrait.return_value = {
         "project_id": "proj_123",
         "owner_user_id": 1,
         "subject_key": "math",
@@ -31,7 +33,7 @@ def mock_group_portrait_service():
                 "mean_value": 0.65,
                 "std_value": 0.18,
                 "student_count": 28,
-                "total_question_count": 84,
+                "question_count_total": 84,
                 "risk_level": "medium",
                 "evidence_strength": 0.93,
             },
@@ -41,7 +43,7 @@ def mock_group_portrait_service():
                 "mean_value": 0.82,
                 "std_value": 0.12,
                 "student_count": 28,
-                "total_question_count": 56,
+                "question_count_total": 56,
                 "risk_level": "low",
                 "evidence_strength": 0.95,
             },
@@ -74,12 +76,13 @@ def test_get_project_portrait_success(client, mock_auth_user, mock_group_portrai
     assert len(data["data"]["skill_metrics"]) == 2
     assert data["data"]["skill_metrics"][0]["skill_name"] == "一元一次方程"
     assert data["data"]["skill_metrics"][0]["risk_level"] == "medium"
+    assert data["data"]["skill_metrics"][0]["total_question_count"] == 84
 
     # 验证服务调用参数
-    mock_group_portrait_service.build_project_exam_portrait.assert_called_once_with(
+    mock_group_portrait_service.get_project_portrait.assert_called_once_with(
         project_id="proj_123",
         owner_user_id=mock_auth_user["user_id"],
-        subject_filter=None,
+        subject_key=None,
     )
 
 
@@ -95,17 +98,17 @@ def test_get_project_portrait_with_subject_filter(client, mock_auth_user, mock_g
     data = response.get_json()
     assert data["ok"] is True
 
-    # 验证 subject_filter 参数传递
-    mock_group_portrait_service.build_project_exam_portrait.assert_called_once_with(
+    # 验证 subject_key 参数传递
+    mock_group_portrait_service.get_project_portrait.assert_called_once_with(
         project_id="proj_123",
         owner_user_id=mock_auth_user["user_id"],
-        subject_filter="physics",
+        subject_key="physics",
     )
 
 
 def test_get_project_portrait_insufficient_evidence(client, mock_auth_user, mock_group_portrait_service):
     """测试证据不足的情况。"""
-    mock_group_portrait_service.build_project_exam_portrait.return_value = {
+    mock_group_portrait_service.get_project_portrait.return_value = {
         "project_id": "proj_123",
         "owner_user_id": 1,
         "subject_key": None,
@@ -144,7 +147,7 @@ def test_get_project_portrait_insufficient_evidence(client, mock_auth_user, mock
 
 def test_get_project_portrait_no_evidence(client, mock_auth_user, mock_group_portrait_service):
     """测试完全无证据的情况。"""
-    mock_group_portrait_service.build_project_exam_portrait.return_value = {
+    mock_group_portrait_service.get_project_portrait.return_value = {
         "project_id": "proj_123",
         "owner_user_id": 1,
         "subject_key": None,
@@ -204,7 +207,7 @@ def test_get_project_portrait_service_unavailable(client, mock_auth_user):
 
 def test_get_project_portrait_invalid_project(client, mock_auth_user, mock_group_portrait_service):
     """测试无效的项目 ID。"""
-    mock_group_portrait_service.build_project_exam_portrait.side_effect = ValueError("项目不存在")
+    mock_group_portrait_service.get_project_portrait.side_effect = ValueError("项目不存在")
 
     with patch.object(client.application.config["ctx"], "group_portrait_service", mock_group_portrait_service):
         response = client.get(
@@ -220,7 +223,7 @@ def test_get_project_portrait_invalid_project(client, mock_auth_user, mock_group
 
 def test_get_project_portrait_internal_error(client, mock_auth_user, mock_group_portrait_service):
     """测试内部错误处理。"""
-    mock_group_portrait_service.build_project_exam_portrait.side_effect = RuntimeError("数据库连接失败")
+    mock_group_portrait_service.get_project_portrait.side_effect = RuntimeError("数据库连接失败")
 
     with patch.object(client.application.config["ctx"], "group_portrait_service", mock_group_portrait_service):
         response = client.get(

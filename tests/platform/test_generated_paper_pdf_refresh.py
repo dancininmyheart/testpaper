@@ -14,11 +14,15 @@ class FakePaperRepo:
     def __init__(self) -> None:
         self.updated: dict[str, str] = {}
 
-    def update_project_data(self, project_id: str, **kwargs: str) -> None:
-        self.updated.update(kwargs)
+    def publish_generated_pdf_if_current(self, project_id: str, *, markdown_path: str, pdf_path: str) -> bool:
+        self.updated["generated_paper_pdf_path"] = pdf_path
+        return True
 
 
 def test_generated_pdf_refreshes_old_cached_pdf_without_html_sidecar(tmp_path: Path, monkeypatch):
+    storage_root = tmp_path
+    tmp_path = tmp_path / "generated_exams" / "project-1"
+    tmp_path.mkdir(parents=True)
     md_path = tmp_path / "generated_exam.md"
     pdf_path = tmp_path / "generated_exam.pdf"
     md_path.write_text("# Exam\n\nSolve $x^2=1$.", encoding="utf-8")
@@ -40,6 +44,7 @@ def test_generated_pdf_refreshes_old_cached_pdf_without_html_sidecar(tmp_path: P
             "generated_paper_path": str(md_path),
             "generated_paper_pdf_path": str(pdf_path),
         },
+        storage_root=storage_root,
     )
 
     assert result == pdf_path
@@ -48,6 +53,9 @@ def test_generated_pdf_refreshes_old_cached_pdf_without_html_sidecar(tmp_path: P
 
 
 def test_generated_pdf_refreshes_when_html_is_newer_than_pdf(tmp_path: Path, monkeypatch):
+    storage_root = tmp_path
+    tmp_path = tmp_path / "generated_exams" / "project-1"
+    tmp_path.mkdir(parents=True)
     md_path = tmp_path / "generated_exam.md"
     pdf_path = tmp_path / "generated_exam.pdf"
     html_path = tmp_path / "generated_exam.html"
@@ -75,6 +83,7 @@ def test_generated_pdf_refreshes_when_html_is_newer_than_pdf(tmp_path: Path, mon
             "generated_paper_path": str(md_path),
             "generated_paper_pdf_path": str(pdf_path),
         },
+        storage_root=storage_root,
     )
 
     assert result == pdf_path

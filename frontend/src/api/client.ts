@@ -7,27 +7,35 @@ const apiClient = axios.create({
   headers: { "Content-Type": "application/json" },
 });
 
-let getToken: () => string | null = () => null;
-let onUnauthorized: () => void = () => {};
+type AuthSnapshot = { token: string | null; authEpoch: number };
+type AuthRequestConfig = InternalAxiosRequestConfig & { authEpoch?: number };
+let getAuth: () => AuthSnapshot = () => ({ token: null, authEpoch: 0 });
+let onUnauthorized: (authEpoch: number) => void = () => {};
 
-export function configureAuth(tokenGetter: () => string | null, logoutHandler: () => void) {
-  getToken = tokenGetter;
+export function configureAuth(authGetter: () => AuthSnapshot, logoutHandler: (authEpoch: number) => void) {
+  getAuth = authGetter;
   onUnauthorized = logoutHandler;
 }
 
-apiClient.interceptors.request.use((config: InternalAxiosRequestConfig) => {
-  const token = getToken();
-  if (token) {
+apiClient.interceptors.request.use((config: AuthRequestConfig) => {
+  const { token, authEpoch } = getAuth();
+  config.authEpoch = authEpoch;
+  if (token && !config.headers.has("Authorization") && config.url !== "/auth/login") {
     config.headers.Authorization = `Bearer ${token}`;
   }
   return config;
-});
+}, undefined, { synchronous: true });
 
 apiClient.interceptors.response.use(
   (response) => response,
   (error: AxiosError<ApiErrorResponse>) => {
-    if (error.response?.status === 401) {
-      onUnauthorized();
+    const config = error.config as AuthRequestConfig | undefined;
+    const current = getAuth();
+    if (error.response?.status === 401 && current.token &&
+        config?.authEpoch === current.authEpoch &&
+        config.headers.Authorization === `Bearer ${current.token}` &&
+        config.url !== "/auth/login" && config.url !== "/auth/logout") {
+      onUnauthorized(current.authEpoch);
     }
     const errData = error.response?.data;
     if (errData && !errData.ok) {

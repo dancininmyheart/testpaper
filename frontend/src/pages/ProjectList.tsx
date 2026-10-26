@@ -1,6 +1,8 @@
 import { Link, useNavigate } from "react-router-dom";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { listProjects, deleteProject } from "../api/projects";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { deleteProject } from "../api/projects";
+import { useProjects } from "../hooks/useProjects";
+import { QueryKeys } from "../hooks/queryKeys";
 import Badge from "../components/ui/Badge";
 import Button from "../components/ui/Button";
 import EmptyState from "../components/layout/EmptyState";
@@ -16,16 +18,13 @@ const STATUS_MAP: Record<string, { label: string; color: "green" | "purple" | "g
 };
 
 export default function ProjectList() {
-  const { data: projects = [], isLoading } = useQuery({
-    queryKey: ["projects"],
-    queryFn: listProjects,
-  });
+  const { data: projects = [], isLoading } = useProjects();
   const queryClient = useQueryClient();
   const navigate = useNavigate();
 
   const deleteMut = useMutation({
     mutationFn: deleteProject,
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["projects"] }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: QueryKeys.projects }),
   });
 
   if (isLoading) {

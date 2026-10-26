@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 
 def _login_headers(client) -> dict[str, str]:
     login = client.post(
@@ -272,3 +274,28 @@ def test_student_state_can_fallback_to_answer_trace_skills(monkeypatch, tmp_path
     assert state["overall_mastery"] == 0.3
     assert state["risk_level"] == "high"
     assert state["weak_skill_count"] == 1
+
+
+@pytest.mark.parametrize("first_has_profile", [False, True])
+def test_each_report_contributes_its_own_profile_or_trace_samples(first_has_profile):
+    from backend.application.student_state_service import StudentStateService
+
+    service = StudentStateService(student_repo=None, review_repo=None, state_repo=None)
+    first_result = {"answer_trace_display": [{"question_id": "Q1", "score": 2, "max_score": 10, "skill_tags": ["algebra"]}]}
+    if first_has_profile:
+        first_result["student_profile"] = {"mastery": [{"skill_id": "algebra", "value": 0.9}]}
+    reports = [
+        {"job_id": "old", "project_id": "paper-1", "result": first_result},
+        {"job_id": "new", "project_id": "paper-2", "result": {
+            "skill_alias_map": {"geometry": "Geometry"},
+            "answer_trace_display": [{"question_id": "Q2", "score": 3, "max_score": 10, "skill_tags": ["geometry"]}],
+        }},
+    ]
+    state = service.build_state_from_reports(student_id="S001", reports=reports)
+    mastery = {item["skill_id"]: item for item in state["mastery"]}
+    assert set(mastery) == {"algebra", "geometry"}
+    assert mastery["algebra"]["value"] == (0.9 if first_has_profile else 0.2)
+    assert mastery["algebra"]["evidence_count"] == 1
+    assert mastery["geometry"]["value"] == 0.3
+    assert mastery["geometry"]["name"] == "Geometry"
+    assert [item["question_id"] for item in state["evidence"]["weak_questions"]] == ["Q1", "Q2"]

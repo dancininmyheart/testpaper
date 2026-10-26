@@ -5,7 +5,6 @@ from typing import Any
 from demo.service import (
     _build_export_payload,
     _build_export_pdf_bytes,
-    run_temporal_demo,
 )
 
 
@@ -20,9 +19,7 @@ class LegacyDemoApiService:
         return self.demo_service.get_model_options()
 
     def run_temporal(self, payload: dict[str, Any]) -> dict[str, Any]:
-        if run_temporal_demo is None:
-            raise RuntimeError("temporal demo is unavailable")
-        return run_temporal_demo(payload)
+        raise PermissionError("Use the authenticated Flask temporal API with MasteryService student scope")
 
     def export_json(self, payload: dict[str, Any]) -> tuple[str, bytes]:
         result, request_payload = self._resolve_result(payload)

@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 
 try:
@@ -51,14 +52,21 @@ def render_markdown_to_pdf(markdown: str, pdf_path: Path) -> None:
 
     browser = find_browser_executable()
     if browser:
-        _render_html_to_pdf_with_browser(html_path, pdf_path, browser)
-        return
+        try:
+            _render_html_to_pdf_with_browser(html_path, pdf_path, browser)
+            return
+        except Exception:
+            # Some managed Windows environments expose Edge but block the
+            # headless GPU process. Fall back to a readable PDF instead of
+            # failing the whole generation pipeline.
+            pass
 
     if _contains_math(markdown):
-        raise RuntimeError(
-            "PDF export with LaTeX formulas requires a headless browser. "
-            "Install Microsoft Edge/Chrome or set PDF_BROWSER_PATH."
-        )
+        if not browser:
+            raise RuntimeError(
+                "PDF export with LaTeX formulas requires a headless browser. "
+                "Install Microsoft Edge/Chrome or set PDF_BROWSER_PATH."
+            )
 
     _render_basic_markdown_to_pdf(markdown, pdf_path)
 
@@ -300,34 +308,52 @@ def _render_html_to_pdf_with_browser(html_path: Path, pdf_path: Path, browser: s
     if temp_pdf_path.exists():
         temp_pdf_path.unlink()
 
-    base_args = [
-        str(browser),
-        "--disable-gpu",
-        "--disable-extensions",
-        "--allow-file-access-from-files",
-        "--run-all-compositor-stages-before-draw",
-        "--virtual-time-budget=1500",
-        "--no-pdf-header-footer",
-        "--print-to-pdf-no-header",
-        f"--print-to-pdf={temp_pdf_path}",
-        html_path.as_uri(),
-    ]
-
     errors: list[str] = []
-    for headless_flag in ("--headless=new", "--headless"):
-        cmd = [base_args[0], headless_flag, *base_args[1:]]
-        result = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=90,
-        )
-        if result.returncode == 0 and temp_pdf_path.is_file() and temp_pdf_path.stat().st_size > 0:
-            temp_pdf_path.replace(pdf_path)
-            return
-        errors.append((result.stderr or result.stdout or "").strip())
+    with tempfile.TemporaryDirectory(prefix=f"pdf-render-{pdf_path.stem}-") as temp_dir:
+        temp_root = Path(temp_dir)
+        base_args = [
+            str(browser),
+            f"--user-data-dir={temp_root / 'profile'}",
+            f"--disk-cache-dir={temp_root / 'cache'}",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--disable-background-networking",
+            "--disable-component-update",
+            "--disable-sync",
+            "--disable-extensions",
+            "--disable-gpu",
+            "--disable-gpu-compositing",
+            "--disable-gpu-rasterization",
+            "--disable-3d-apis",
+            "--disable-webgl",
+            "--disable-features=DawnGraphite,UseSkiaRenderer,CanvasOopRasterization,VizDisplayCompositor,WebGPU",
+            "--allow-file-access-from-files",
+            "--run-all-compositor-stages-before-draw",
+            "--virtual-time-budget=1500",
+            "--no-pdf-header-footer",
+            "--print-to-pdf-no-header",
+            f"--print-to-pdf={temp_pdf_path}",
+            html_path.as_uri(),
+        ]
+
+        for headless_flag in ("--headless", "--headless=new"):
+            cmd = [base_args[0], headless_flag, *base_args[1:]]
+            try:
+                result = subprocess.run(
+                    cmd,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=30,
+                )
+            except subprocess.TimeoutExpired as exc:
+                errors.append(f"timed out after {exc.timeout} seconds")
+                continue
+            if result.returncode == 0 and temp_pdf_path.is_file() and temp_pdf_path.stat().st_size > 0:
+                temp_pdf_path.replace(pdf_path)
+                return
+            errors.append((result.stderr or result.stdout or "").strip())
 
     detail = " | ".join(e for e in errors if e)
     raise RuntimeError(f"browser PDF export failed{': ' + detail if detail else ''}")

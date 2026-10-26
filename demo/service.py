@@ -6,6 +6,7 @@ import base64
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from io import BytesIO
 import json
+import math
 import re
 import tempfile
 import warnings
@@ -29,6 +30,8 @@ from llm_knowledge_tagger import (
 )
 
 from agent_harness import AgentHarness, HarnessStageSpec
+from demo.math_answer_comparison import COMPARISON_VERSION, compare_answers, normalize_answer_text as _clean_math_expression
+from backend.domain.learning_evidence import EVIDENCE_SCHEMA_VERSION, graded_score, reference_source as _reference_source, reference_content_hash
 from demo.stage_contracts import expected_list_key, response_contract
 from demo.http_utils import _terminal_log
 from demo.stages.new_knowledge_points import _new_point_prompt
@@ -43,6 +46,7 @@ from demo.mapping_builders import (
 
 from demo.profile_builders import (
     _normalize_profile_payload,
+    _grounded_error_analysis,
     _build_rule_based_literacy_profile,
     _build_mock_exam_questions,
     _mock_localize_skill_name,
@@ -1590,7 +1594,7 @@ def _normalize_reference_answer_item(
     reason = raw.get("reason") if isinstance(raw.get("reason"), str) else ""
     if not analysis and not answer_text and not final_answer and not steps:
         return None
-    return {
+    normalized = {
         "question_id": qid,
         "sub_question_id": sub_qid,
         "analysis": analysis,
@@ -1600,6 +1604,36 @@ def _normalize_reference_answer_item(
         "confidence": confidence_value,
         "reason": reason.strip(),
     }
+    for key in ("source", "reference_source", "review_status", "reference_review_status",
+                "content_hash", "reference_content_hash", "reviewed_at", "reviewed_by", "review_id"):
+        if key in raw:
+            normalized[key] = raw[key]
+    return _with_reference_evidence(normalized) if "source" in normalized or "reference_source" in normalized else normalized
+
+
+def _model_reference_candidate(parsed: Dict[str, Any], source: str) -> Dict[str, Any]:
+    """Model output may not grant itself an origin or human approval."""
+    result = dict(parsed)
+    for key in ("reference_source", "review_status", "reference_review_status", "content_hash",
+                "reference_content_hash", "reviewed_at", "reviewed_by", "review_id"):
+        result.pop(key, None)
+    result["source"] = source
+    return result
+
+
+def _with_reference_evidence(ref: Dict[str, Any], overview: str = "legacy_unknown") -> Dict[str, Any]:
+    result = dict(ref)
+    source = _reference_source(ref, default=overview)
+    if source == "generated" and overview == "uploaded":
+        source = "generated_fallback"
+    result["source"] = result["reference_source"] = source
+    review_status = ref.get("reference_review_status") or ref.get("review_status") or "unreviewed"
+    result["review_status"] = result["reference_review_status"] = review_status
+    digest = ref.get("reference_content_hash") or ref.get("content_hash")
+    if not digest or source != _reference_source(ref, default=overview):
+        digest = reference_content_hash(result)
+    result["content_hash"] = result["reference_content_hash"] = digest
+    return result
 
 
 def _reference_answer_maps(
@@ -1658,11 +1692,11 @@ _UNCERTAIN_GENERATED_REFERENCE_MARKERS = (
 
 def _is_uncertain_generated_reference(ref: Dict[str, Any]) -> bool:
     text_parts = [
-        ref.get("reference_answer_text"),
-        ref.get("reference_final_answer"),
+        ref.get("reference_answer_text") or ref.get("answer_text"),
+        ref.get("reference_final_answer") or ref.get("final_answer"),
         ref.get("reason"),
     ]
-    steps = ref.get("reference_steps")
+    steps = ref.get("reference_steps") or ref.get("steps")
     if isinstance(steps, list):
         text_parts.extend(steps)
     combined = "\n".join(part for part in text_parts if isinstance(part, str))
@@ -1734,10 +1768,12 @@ def _build_answer_key_correctness_items(
             "student_answer_text": _compact_text(trace.get("student_answer_text") or trace.get("answer_text"), 700),
             "student_steps": _compact_steps(trace.get("steps"), limit=10, text_limit=260),
             "teacher_review": _trace_teacher_review(qid, trace),
-            "reference_source": reference_source,
-            "reference_answer_text": _compact_text(ref.get("reference_answer_text"), 900),
-            "reference_final_answer": _compact_text(ref.get("reference_final_answer"), 360),
-            "reference_steps": _compact_steps(ref.get("reference_steps"), limit=10, text_limit=260),
+            "reference_source": _with_reference_evidence(ref, reference_source)["reference_source"],
+            "reference_review_status": ref.get("reference_review_status") or ref.get("review_status") or "unreviewed",
+            "reference_content_hash": ref.get("reference_content_hash") or ref.get("content_hash"),
+            "reference_answer_text": _compact_text(ref.get("reference_answer_text") or ref.get("answer_text"), 900),
+            "reference_final_answer": _compact_text(ref.get("reference_final_answer") or ref.get("final_answer"), 360),
+            "reference_steps": _compact_steps(ref.get("reference_steps") or ref.get("steps"), limit=10, text_limit=260),
         }
 
     def _add_item(item: Dict[str, Any], trace: Dict[str, Any]) -> None:
@@ -1752,7 +1788,7 @@ def _build_answer_key_correctness_items(
             ranks_by_key[key] = rank
 
     def _should_use_reference(ref: Dict[str, Any]) -> bool:
-        if reference_source != "generated":
+        if _with_reference_evidence(ref, reference_source)["reference_source"] not in {"generated", "generated_fallback"}:
             return True
         return not _is_uncertain_generated_reference(ref)
 
@@ -1820,18 +1856,6 @@ def _build_answer_key_correctness_items(
     return list(items_by_key.values())
 
 
-def _clean_math_expression(s: str) -> str:
-    if not isinstance(s, str):
-        return ""
-    # Remove math delimiters, spaces, quotes, newlines, brackets, parentheses, backslashes
-    s = s.strip().replace("$", "").replace(" ", "").replace("\n", "").replace("\r", "")
-    s = s.replace("{", "").replace("}", "").replace("[", "").replace("]", "")
-    s = s.replace("(", "").replace(")", "").replace("\\", "")
-    s = s.replace("sqrt", "√")
-    s = s.replace("根号", "√")
-    return s.lower()
-
-
 def _apply_answer_key_correctness_policy(
     answers: List[Dict[str, Any]],
     structured_questions_full: List[Dict[str, Any]],
@@ -1861,6 +1885,8 @@ def _apply_answer_key_correctness_policy(
         nonlocal verdict_count
         key_item = correctness_map.get((qid, sub_qid)) or correctness_map.get((qid, None))
         by_answer_key = key_item.get("by_answer_key") if isinstance(key_item, dict) and isinstance(key_item.get("by_answer_key"), bool) else None
+        matched_reference = _find_reference_answer_for_trace(qid=qid, sub_qid=sub_qid, by_question=by_question, by_sub=by_sub)
+        item_source = _with_reference_evidence(matched_reference or {}, answer_key_source)["reference_source"]
 
         # Robust string matching fallback for math answers / choices / fills
         if by_answer_key is False:
@@ -1872,10 +1898,8 @@ def _apply_answer_key_correctness_policy(
             )
             if isinstance(ref, dict):
                 student_val = trace_item.get("student_answer_text") or trace_item.get("answer_text") or ""
-                ref_val = ref.get("reference_final_answer") or ref.get("reference_answer_text") or ""
-                clean_stud = _clean_math_expression(student_val)
-                clean_ref = _clean_math_expression(ref_val)
-                if clean_ref and clean_stud == clean_ref:
+                ref_val = ref.get("reference_final_answer") or ref.get("final_answer") or ref.get("reference_answer_text") or ref.get("answer_text") or ""
+                if compare_answers(student_val, ref_val) == "equivalent":
                     by_answer_key = True
                     if isinstance(key_item, dict):
                         key_item["by_answer_key"] = True
@@ -1888,7 +1912,7 @@ def _apply_answer_key_correctness_policy(
             and isinstance(teacher_verdict, bool)
             and by_answer_key != teacher_verdict
         )
-        generated_conflict = answer_key_source == "generated" and conflict_with_teacher
+        generated_conflict = item_source in {"generated", "generated_fallback"} and conflict_with_teacher
         if isinstance(by_answer_key, bool) and not generated_conflict:
             final_verdict = by_answer_key
             source = "answer_key"
@@ -1905,9 +1929,10 @@ def _apply_answer_key_correctness_policy(
             final_verdict = None
             source = "none"
         correctness = {
+            "comparison_version": COMPARISON_VERSION,
             "by_answer_key": by_answer_key,
             "source": source,
-            "reference_source": answer_key_source,
+            "reference_source": item_source,
             "confidence": key_item.get("confidence") if isinstance(key_item, dict) and isinstance(key_item.get("confidence"), (int, float)) else None,
             "reason": key_item.get("reason") if isinstance(key_item, dict) and isinstance(key_item.get("reason"), str) else "",
             "conflict_with_teacher": conflict_with_teacher,
@@ -1963,6 +1988,96 @@ def _apply_answer_key_correctness_policy(
                 sub_review if isinstance(sub_review, dict) else None,
             )
     return verdict_count
+
+
+def _apply_grading_evidence_policy(
+    answers: List[Dict[str, Any]], structured_questions_full: List[Dict[str, Any]],
+    reference_answers: List[Dict[str, Any]], *, answer_key_source: str,
+) -> None:
+    """Separate automatic candidates from usable observations and human decisions."""
+    by_question, by_sub = _reference_answer_maps(reference_answers)
+    records = list(answers)
+    for question in structured_questions_full:
+        if isinstance(question.get("answer_trace"), dict):
+            records.append(question["answer_trace"])
+        records.extend(item for item in question.get("sub_traces", []) if isinstance(item, dict))
+    seen = set()
+    for answer in records:
+        if not isinstance(answer, dict) or id(answer) in seen:
+            continue
+        seen.add(id(answer))
+        qid, sub_qid = answer.get("question_id"), answer.get("sub_question_id")
+        ref = by_sub.get((qid, sub_qid)) if sub_qid else _find_reference_answer_for_trace(
+            qid=qid, sub_qid=None, by_question=by_question, by_sub=by_sub)
+        evidence = _with_reference_evidence(ref or {}, answer_key_source)
+        source = evidence["reference_source"] if ref else "missing"
+        correctness = dict(answer.get("correctness") or {})
+        correctness.update({"reference_source": source,
+                            "reference_review_status": evidence["reference_review_status"],
+                            "reference_content_hash": evidence["reference_content_hash"] if ref else None,
+                            "comparison_version": COMPARISON_VERSION})
+        answer["correctness"] = correctness
+        candidates = answer.get("grading_candidates")
+        if not isinstance(candidates, dict):
+            candidates = {key: answer.get(key) for key in ("score", "max_score", "is_correct")}
+            answer["grading_candidates"] = candidates
+        for field, value in candidates.items():
+            if isinstance(value, float) and not math.isfinite(value):
+                candidates[field] = repr(value)  # Preserve invalid input as JSON-safe audit text.
+        conflicts = []
+        manual = answer.get("manual_review")
+        manual_approved = isinstance(manual, dict) and manual.get("review_status") == "approved" and bool(manual.get("review_id"))
+        measurement = None
+        status, grading_source = "graded", "automatic"
+        if manual_approved:
+            try:
+                measurement = graded_score({**manual, "grading_status": "graded", "review_required": False})
+            except ValueError:
+                conflicts.append("invalid_manual_score")
+                status = "ungradable"
+            else:
+                grading_source = "teacher"
+                verdict = manual.get("is_correct")
+                if not isinstance(verdict, bool):
+                    verdict = measurement[2] == 1.0
+                if isinstance(candidates.get("is_correct"), bool) and candidates["is_correct"] != verdict:
+                    conflicts.append("manual_vs_automatic")
+                answer["score"], answer["max_score"], _ = measurement
+                answer["is_correct"] = verdict
+        else:
+            recognition_status = str(answer.get("status") or "").lower()
+            if recognition_status in {"unseen", "missing"} or not _has_answer_signal(answer):
+                status = "missing"
+                conflicts.append("answer_missing")
+            elif recognition_status == "unclear":
+                status = "ungradable"
+                conflicts.append("recognition_unclear")
+            if not ref:
+                conflicts.append("reference_missing")
+            elif source in {"legacy_unknown", "missing"}:
+                conflicts.append("reference_source_unknown")
+            elif _is_uncertain_generated_reference(ref):
+                conflicts.append("reference_uncertain")
+            teacher_verdict = _teacher_review_verdict(answer.get("teacher_review") or {})
+            key_verdict = correctness.get("by_answer_key")
+            if isinstance(teacher_verdict, bool) and isinstance(key_verdict, bool) and teacher_verdict != key_verdict:
+                conflicts.append("teacher_signal_vs_reference")
+            try:
+                measurement = graded_score({**candidates, "grading_status": "graded", "review_required": False})
+            except ValueError:
+                conflicts.append("invalid_or_missing_score")
+            if conflicts and status != "missing":
+                status = "ungradable"
+            if status == "graded":
+                answer.update(candidates)
+        if status != "graded":
+            answer["score"] = answer["max_score"] = answer["is_correct"] = None
+            answer["score_ratio"] = None
+        elif measurement is not None:
+            answer["score_ratio"] = measurement[2]
+        answer.update(grading_status=status, grading_source=grading_source,
+                      grading_conflicts=conflicts, review_required=status != "graded",
+                      evidence_schema_version=EVIDENCE_SCHEMA_VERSION)
 
 
 def _normalize_step_analysis_steps(
@@ -6100,8 +6215,7 @@ class DemoService:
             for item in raw_items:
                 parsed = _normalize_reference_answer_item(item, context_map)
                 if parsed is not None:
-                    parsed["source"] = source_label
-                    normalized.append(parsed)
+                    normalized.append(_model_reference_candidate(parsed, source_label))
         self._log_progress(
             "reference_answer",
             success_event,
@@ -6218,8 +6332,7 @@ class DemoService:
                 for item in raw_items:
                     parsed = _normalize_reference_answer_item(item, context_map)
                     if parsed is not None:
-                        parsed["source"] = "uploaded"
-                        normalized.append(parsed)
+                        normalized.append(_model_reference_candidate(parsed, "uploaded"))
             return normalized
 
         all_answers: List[Dict[str, Any]] = []
@@ -6602,7 +6715,7 @@ class DemoService:
                     }
                 )
                 self._last_reference_generate_stats = stats
-                return extracted + generated_missing, "uploaded"
+                return [_with_reference_evidence(item, "uploaded") for item in extracted + generated_missing], "uploaded"
             warnings.append("reference answers minerv extract produced no results, falling back to generation")
             generated = self._run_reference_answer_generate(
                 answer_contexts=answer_contexts,
@@ -6610,7 +6723,7 @@ class DemoService:
                 warnings=warnings,
             )
             if generated:
-                return generated, "generated"
+                return [_with_reference_evidence(item, "generated") for item in generated], "generated"
             return [], "none"
         generated = self._run_reference_answer_generate(
             answer_contexts=answer_contexts,
@@ -6618,7 +6731,7 @@ class DemoService:
             warnings=warnings,
         )
         if generated:
-            return generated, "generated"
+            return [_with_reference_evidence(item, "generated") for item in generated], "generated"
         return [], "none"
 
     def _run_answer_key_correctness(
@@ -7131,15 +7244,11 @@ class DemoService:
         return _attach_question_metadata(questions)
 
     def _score_ratio(self, answer: Dict[str, Any]) -> Optional[float]:
-        score = answer.get("score")
-        max_score = answer.get("max_score")
-        if isinstance(score, (int, float)) and isinstance(max_score, (int, float)) and max_score > 0:
-            ratio = float(score) / float(max_score)
-            return max(0.0, min(1.0, ratio))
-        is_correct = answer.get("is_correct")
-        if isinstance(is_correct, bool):
-            return 1.0 if is_correct else 0.0
-        return None
+        try:
+            measurement = graded_score(answer)
+        except ValueError:
+            return None
+        return measurement[2] if measurement else None
 
     def _build_profile_fallback(
         self,
@@ -7170,24 +7279,12 @@ class DemoService:
             ans = answer_by_id.get(qid, {})
             ratio = self._score_ratio(ans) if isinstance(ans, dict) else None
             if ratio is None:
-                ratio = 0.5
                 error_profile["unknown"] += 1
+                continue
             all_ratios.append(ratio)
-
-            trace = ans.get("trace") if isinstance(ans, dict) and isinstance(ans.get("trace"), dict) else {}
-            readability = trace.get("readability") if isinstance(trace.get("readability"), (int, float)) else None
-            steps = ans.get("steps") if isinstance(ans, dict) and isinstance(ans.get("steps"), list) else []
-            is_correct = ans.get("is_correct") if isinstance(ans, dict) else None
-
-            if ratio < 0.35:
-                if isinstance(readability, (int, float)) and readability < 0.6:
-                    error_profile["reading"] += 1
-                elif isinstance(steps, list) and len(steps) >= 2:
-                    error_profile["calculation"] += 1
-                elif isinstance(is_correct, bool) and not is_correct:
-                    error_profile["concept"] += 1
-                else:
-                    error_profile["strategy"] += 1
+            if ratio < 1.0:
+                diagnosis = _grounded_error_analysis(ans)
+                error_profile[diagnosis.get("error_type", "unknown")] += 1
 
             if not skill_tags:
                 error_profile["unknown"] += 1
@@ -7220,11 +7317,7 @@ class DemoService:
             analysis_suggestion = ""
             for qid in evidence:
                 answer_item = answer_by_id.get(qid, {})
-                error_analysis = (
-                    answer_item.get("error_analysis")
-                    if isinstance(answer_item, dict) and isinstance(answer_item.get("error_analysis"), dict)
-                    else {}
-                )
+                error_analysis = _grounded_error_analysis(answer_item) if isinstance(answer_item, dict) else {}
                 if isinstance(error_analysis.get("reason"), str) and error_analysis.get("reason").strip():
                     analysis_reason = error_analysis.get("reason").strip()
                 if isinstance(error_analysis.get("evidence"), str) and error_analysis.get("evidence").strip():
@@ -7239,7 +7332,7 @@ class DemoService:
                     "evidence": evidence,
                     "priority": "high" if item["value"] < 0.4 else "medium",
                     "symptom": analysis_reason or "low score rate and unstable answers on this skill",
-                    "cause": "concept and key-step understanding are not stable enough",
+                    "cause": analysis_reason or "insufficient evidence to identify the cause",
                     "improvement_steps": [
                         "review the wrong answers and identify where points were lost",
                         "practice 2-3 basic questions for this skill",
@@ -7254,7 +7347,7 @@ class DemoService:
         avg_ratio = round(sum(all_ratios) / max(len(all_ratios), 1), 2) if all_ratios else 0.0
         analysis_reasons = []
         for answer in answers:
-            error_analysis = answer.get("error_analysis") if isinstance(answer.get("error_analysis"), dict) else {}
+            error_analysis = _grounded_error_analysis(answer)
             reason = error_analysis.get("reason") if isinstance(error_analysis.get("reason"), str) else ""
             if reason.strip():
                 analysis_reasons.append(reason.strip())
@@ -7352,7 +7445,7 @@ class DemoService:
 
         # Inject pre-extracted data from paper project (skip extraction/reference gen)
         pre_injected_questions = payload.get("_paper_questions") or payload.get("_pre_injected_questions")
-        pre_injected_reference_answers = payload.get("_pre_injected_reference_answers")
+        pre_injected_reference_answers = payload.get("_paper_reference_answers") or payload.get("_pre_injected_reference_answers")
         if pre_injected_questions and isinstance(pre_injected_questions, list) and pre_injected_questions:
             # Use full question dicts (with skill_tags) so knowledge_tagging skips them
             if not pre_split_questions:
@@ -7756,9 +7849,9 @@ class DemoService:
         answer_context_map = _build_answer_context_map(answer_contexts)
         post_question_executor = ThreadPoolExecutor(max_workers=2)
         reference_stage_start = perf_counter()
-        pre_injected_ref_answers = payload.get("_pre_injected_reference_answers")
+        pre_injected_ref_answers = payload.get("_paper_reference_answers") or payload.get("_pre_injected_reference_answers")
         if pre_injected_ref_answers and isinstance(pre_injected_ref_answers, list) and pre_injected_ref_answers:
-            reference_answers = list(pre_injected_ref_answers)
+            reference_answers = [_with_reference_evidence(item) for item in pre_injected_ref_answers if isinstance(item, dict)]
             answer_key_source = "paper_project"
             reference_future = None
             record_stage(
@@ -8191,6 +8284,8 @@ class DemoService:
             answer_key_source=answer_key_source,
             reference_answers=reference_answers,
         )
+        _apply_grading_evidence_policy(answers, structured_questions_full, reference_answers,
+                                       answer_key_source=answer_key_source)
         record_stage(
             "answer_key_correctness",
             "ok" if answer_key_verdict_count > 0 else ("partial" if reference_answers else "skipped"),

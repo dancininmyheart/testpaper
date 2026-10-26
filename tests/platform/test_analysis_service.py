@@ -8,6 +8,7 @@ from pathlib import Path
 from backend.application.analysis_service import AnalysisService, JobCreateInput
 from backend.application.audit_service import AuditService
 from backend.application.project_state_service import ProjectStateService
+from backend.application.workflows import AnalysisWorkflow
 from backend.infrastructure.db import Database
 from backend.infrastructure.repositories import AnalysisRepository, AuditRepository, PaperRepository
 from backend.infrastructure.storage import LocalFileStorage
@@ -41,8 +42,9 @@ def _build_service(tmp_dir: Path) -> tuple[AnalysisService, AnalysisRepository, 
     storage = LocalFileStorage(tmp_dir / "storage")
     runner = _FakeRunner()
     state_service = ProjectStateService(paper_repo=paper_repo, audit_service=audit)
+    workflow = AnalysisWorkflow(legacy_runner=runner)
     service = AnalysisService(
-        repo=repo, paper_repo=paper_repo, storage=storage, audit=audit, runner=runner,
+        repo=repo, paper_repo=paper_repo, storage=storage, audit=audit, runner=workflow,
         state_service=state_service,
     )
     return service, repo, runner

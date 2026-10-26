@@ -1,10 +1,19 @@
 from __future__ import annotations
 
+from __future__ import annotations
+
 import time
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
+
+from backend.application.ports.analysis_runner import AnalysisRunner
+
+if TYPE_CHECKING:
+    from backend.application.workflows.analysis_workflow import AnalysisWorkflowResult
 
 
 class LegacyAnalysisRunner(Protocol):
+    """The minimal v1 adapter contract — DemoService implements this."""
+
     def run(self, payload: dict[str, Any]) -> dict[str, Any]:
         ...
 
@@ -51,6 +60,14 @@ def normalize_stage_log(entry: dict[str, Any]) -> dict[str, Any]:
 
 
 class LegacyAnalysisAdapter:
+    """Wraps a :class:`LegacyAnalysisRunner` so it satisfies :class:`AnalysisRunner`.
+
+    The v1 DemoService returns a bare ``dict`` and knows nothing about
+    ``stage_logs`` — this adapter extracts them from the optional
+    ``analysis_process.stages`` block and packages the lot into an
+    :class:`AnalysisWorkflowResult`.
+    """
+
     def __init__(self, runner: LegacyAnalysisRunner):
         self.runner = runner
 
@@ -65,10 +82,12 @@ class LegacyAnalysisAdapter:
             ]
         return []
 
-    def run(self, payload: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]], float]:
+    def run(self, payload: dict[str, Any]) -> AnalysisWorkflowResult:
+        from backend.application.workflows.analysis_workflow import AnalysisWorkflowResult
+
         started = time.perf_counter()
         result = self.runner.run(payload)
         if not isinstance(result, dict):
             raise RuntimeError("legacy runner result is not object")
-        elapsed_ms = round((time.perf_counter() - started) * 1000, 1)
-        return result, self.extract_stage_logs(result), elapsed_ms
+        stage_logs = self.extract_stage_logs(result)
+        return AnalysisWorkflowResult(result=result, stage_logs=stage_logs)

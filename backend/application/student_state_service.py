@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from pathlib import Path
+from collections import deque
+from backend.application.learning_aggregation import (build_learning_state, LearningAccumulator, CONFIG_HASH, report_order, report_time)
 from typing import Any
 
 from backend.infrastructure.repositories import (
@@ -11,7 +13,7 @@ from backend.infrastructure.repositories import (
 )
 
 
-SOURCE_VERSION = "student_state_v1"
+SOURCE_VERSION = "student_state_v2"
 TIMELINE_SOURCE_VERSION = "student_profile_timeline_v1"
 
 
@@ -116,10 +118,16 @@ class StudentStateService:
         review_repo: AnalysisReviewRepository,
         state_repo: StudentStateRepository,
         keyword_path: Path | None = None,
+        model_version: str = SOURCE_VERSION,
+        v3_owner_ids: frozenset[int] = frozenset(),
     ) -> None:
         self.student_repo = student_repo
         self.review_repo = review_repo
         self.state_repo = state_repo
+        if model_version not in {SOURCE_VERSION, "student_state_v3"}:
+            raise ValueError("unsupported student state model")
+        self.model_version = model_version
+        self.v3_owner_ids = v3_owner_ids
         self.keyword_path = keyword_path
         self._keyword_skill_alias_map: dict[str, str] | None = None
 
@@ -128,7 +136,20 @@ class StudentStateService:
             self._keyword_skill_alias_map = _load_keyword_skill_alias_map(self.keyword_path)
         return self._keyword_skill_alias_map
 
+    def for_owner(self, owner: int):
+        if self.model_version == "student_state_v3" and self.v3_owner_ids and owner not in self.v3_owner_ids:
+            return StudentStateService(student_repo=self.student_repo, review_repo=self.review_repo,
+                                       state_repo=self.state_repo, keyword_path=self.keyword_path)
+        return self
+
+    @staticmethod
+    def _paused_snapshot(snapshot):
+        return dict(snapshot, evidence=dict(snapshot.get("evidence") or {}, model_status="paused",
+                                           pause_reason="model_rollback_requires_replay"))
+
     def empty_state(self, *, student_id: str) -> dict[str, Any]:
+        if self.model_version == "student_state_v3":
+            return self.build_state_from_reports(student_id=student_id, reports=[])
         return {
             "student_id": student_id,
             "summary": {
@@ -149,6 +170,9 @@ class StudentStateService:
         }
 
     def get_student_state(self, *, student_id: str, actor_user_id: int) -> dict[str, Any]:
+        scoped = self.for_owner(actor_user_id)
+        if scoped is not self:
+            return scoped.get_student_state(student_id=student_id, actor_user_id=actor_user_id)
         clean_student_id = _clean_id(student_id)
         if not clean_student_id:
             raise ValueError("student_id is required")
@@ -156,15 +180,46 @@ class StudentStateService:
             raise LookupError("student not found")
         snapshot = self.state_repo.get_snapshot(student_id=clean_student_id, created_by=actor_user_id)
         if snapshot is None:
-            return self.empty_state(student_id=clean_student_id)
+            return self.refresh_student_state(student_id=clean_student_id, actor_user_id=actor_user_id)
+        if self.model_version == SOURCE_VERSION and snapshot.get("source_version") == "student_state_v3":
+            return self._paused_snapshot(snapshot)
+        if not self._snapshot_current(snapshot) or not self._source_current(snapshot, clean_student_id, actor_user_id):
+            # Recheck while holding the database transaction so concurrent
+            # reads cannot both rebuild or overwrite a newer snapshot.
+            with self.state_repo.db.transaction():
+                snapshot = self.state_repo.get_snapshot(student_id=clean_student_id, created_by=actor_user_id)
+                if snapshot is None or not self._snapshot_current(snapshot) or not self._source_current(snapshot, clean_student_id, actor_user_id):
+                    return self.refresh_student_state(student_id=clean_student_id, actor_user_id=actor_user_id)
         return snapshot
 
+    def _snapshot_current(self, snapshot: dict) -> bool:
+        return snapshot.get("source_version") == self.model_version and (
+            self.model_version != "student_state_v3" or snapshot.get("evidence", {}).get("config_hash") == CONFIG_HASH)
+
+    def _source_current(self, snapshot, student_id, owner):
+        if self.model_version != "student_state_v3":
+            return True
+        row = self.review_repo.db.query_one(
+            "SELECT MAX(revision_id) FROM approved_report_revisions WHERE student_id=? AND reviewed_by=?",
+            (student_id, owner))
+        return snapshot.get("evidence", {}).get("data_version", 0) == (row[0] or 0)
+
     def refresh_student_state(self, *, student_id: str, actor_user_id: int) -> dict[str, Any]:
+        scoped = self.for_owner(actor_user_id)
+        if scoped is not self:
+            return scoped.refresh_student_state(student_id=student_id, actor_user_id=actor_user_id)
+        with self.state_repo.db.transaction():
+            return self._refresh_student_state(student_id=student_id, actor_user_id=actor_user_id)
+
+    def _refresh_student_state(self, *, student_id: str, actor_user_id: int) -> dict[str, Any]:
         clean_student_id = _clean_id(student_id)
         if not clean_student_id:
             raise ValueError("student_id is required")
         if self.student_repo.get_student(student_id=clean_student_id, created_by=actor_user_id) is None:
             raise LookupError("student not found")
+        snapshot = self.state_repo.get_snapshot(student_id=clean_student_id, created_by=actor_user_id)
+        if self.model_version == SOURCE_VERSION and snapshot and snapshot.get("source_version") == "student_state_v3":
+            return self._paused_snapshot(snapshot)
         reports = self.prepare_reports_for_state(student_id=clean_student_id, actor_user_id=actor_user_id)
         state = self.build_state_from_reports(student_id=clean_student_id, reports=reports)
         self.state_repo.save_snapshot(
@@ -175,7 +230,7 @@ class StudentStateService:
             literacy=state["literacy"],
             evidence=state["evidence"],
             source_report_ids=state["source_report_ids"],
-            source_version=SOURCE_VERSION,
+            source_version=self.model_version,
             updated_at=state["updated_at"],
         )
         return state
@@ -190,27 +245,30 @@ class StudentStateService:
             student_id=clean_student_id,
             created_by=actor_user_id,
         )
-        return _latest_reports_for_state(reports)
+        latest = _latest_reports_for_state(reports)
+        return sorted(latest, key=report_order) if self.model_version == "student_state_v3" else latest
 
     def build_state_from_reports(self, *, student_id: str, reports: list[dict[str, Any]]) -> dict[str, Any]:
+        if self.model_version == "student_state_v3":
+            return build_learning_state(student_id=student_id, reports=reports, as_of=now_iso(),
+                                        resolve_name=self._evidence_name)
         return self._build_state(student_id=student_id, reports=reports)
 
+    def _evidence_name(self, skill_id, raw_name, result):
+        return _resolve_skill_name(skill_id, raw_name, _build_skill_alias_map(result, self._skill_alias_base()))
+
     def approve_report_and_refresh(
-        self,
-        *,
-        job_id: str,
-        project_id: str,
-        student_id: str,
-        actor_user_id: int,
+        self, *, job_id: str, project_id: str, student_id: str, actor_user_id: int,
+        expected_result_hash: str | None = None, score_overrides: list | None = None,
     ) -> tuple[dict[str, Any], dict[str, Any]]:
-        review = self.review_repo.approve_job(
-            job_id=job_id,
-            project_id=project_id,
-            student_id=student_id,
-            reviewed_by=actor_user_id,
-        )
-        state = self.refresh_student_state(student_id=student_id, actor_user_id=actor_user_id)
-        return review, state
+        with self.state_repo.db.transaction():
+            review = self.review_repo.approve_job(
+                job_id=job_id, project_id=project_id, student_id=student_id, reviewed_by=actor_user_id,
+                expected_result_hash=expected_result_hash, score_overrides=score_overrides,
+            )
+            state = self.refresh_student_state(student_id=student_id, actor_user_id=actor_user_id)
+            return review, state
+
     def _build_state(self, *, student_id: str, reports: list[dict[str, Any]]) -> dict[str, Any]:
         if not reports:
             return self.empty_state(student_id=student_id)
@@ -236,10 +294,15 @@ class StudentStateService:
                     "reviewed_at": _clean_id(report.get("reviewed_at")),
                 }
             )
-            self._collect_profile_mastery(skill_samples, result, weight, report, skill_alias_map)
+            report_samples: dict[str, list[dict[str, Any]]] = {}
+            trace_samples: dict[str, list[dict[str, Any]]] = {}
+            self._collect_profile_mastery(report_samples, result, weight, report, skill_alias_map)
             self._collect_profile_literacy(literacy_samples, result, weight, report)
-            if not skill_samples:
-                self._collect_trace_mastery(skill_samples, weak_questions, result, weight, report, skill_alias_map)
+            # Every report supplies its own fallback and question evidence.
+            # A prior report's profile must not hide a later trace-only exam.
+            self._collect_trace_mastery(trace_samples, weak_questions, result, weight, report, skill_alias_map)
+            for skill_id, entries in (report_samples or trace_samples).items():
+                skill_samples.setdefault(skill_id, []).extend(entries)
 
         mastery = self._summarize_samples(skill_samples, id_key="skill_id")
         literacy = self._summarize_samples(literacy_samples, id_key="literacy_id")
@@ -344,13 +407,14 @@ class StudentStateService:
         for item in traces:
             if not isinstance(item, dict):
                 continue
-            max_score = _clamp01(item.get("max_score"), default=0.0)
-            raw_max = item.get("max_score")
+            from backend.domain.learning_evidence import graded_score
             try:
-                score_ratio = float(item.get("score") or 0.0) / float(raw_max or 0.0)
-            except (TypeError, ValueError, ZeroDivisionError):
-                score_ratio = 0.0
-            score_ratio = _clamp01(score_ratio)
+                measurement = graded_score(item)
+            except ValueError:
+                continue
+            if measurement is None:
+                continue
+            score_ratio = measurement[2]
             skills: list[str] = []
             for key in ("skill_tags", "knowledge_points", "knowledge_tags", "skills"):
                 skills.extend(_list_strings(item.get(key)))
@@ -443,6 +507,14 @@ class StudentTimelineService:
         actor_user_id: int,
         limit: int = 12,
     ) -> dict[str, Any]:
+        scoped = self.state_service.for_owner(actor_user_id)
+        if scoped is not self.state_service:
+            return StudentTimelineService(student_repo=self.student_repo, review_repo=self.review_repo,
+                state_service=scoped).get_student_timeline(student_id=student_id, actor_user_id=actor_user_id, limit=limit)
+        snapshot = self.state_service.state_repo.get_snapshot(student_id=student_id, created_by=actor_user_id)
+        if self.state_service.model_version == SOURCE_VERSION and snapshot and snapshot.get("source_version") == "student_state_v3":
+            return {"student_id": student_id, "source_version": "student_state_v3", "items": [],
+                    "next_cursor": None, "model_status": "paused"}
         clean_student_id = _clean_id(student_id)
         if not clean_student_id:
             raise ValueError("student_id is required")
@@ -452,21 +524,24 @@ class StudentTimelineService:
             student_id=clean_student_id,
             actor_user_id=actor_user_id,
         )
-        if limit > 0:
-            reports = reports[-limit:]
-        points: list[dict[str, Any]] = []
+        points = deque(maxlen=limit if limit > 0 else None)
         previous_state: dict[str, Any] | None = None
+        accumulator = LearningAccumulator(clean_student_id, as_of=now_iso(), resolve_name=self.state_service._evidence_name)
         for index, report in enumerate(reports, start=1):
-            current_state = self.state_service.build_state_from_reports(
-                student_id=clean_student_id,
-                reports=reports[:index],
-            )
+            if self.state_service.model_version == "student_state_v3":
+                accumulator.add(report)
+                current_state = accumulator.state(compact=True)
+            else:
+                current_state = self.state_service.build_state_from_reports(
+                    student_id=clean_student_id, reports=reports[:index],
+                )
             points.append(self._build_point(report=report, state=current_state, previous_state=previous_state))
             previous_state = current_state
         return {
             "student_id": clean_student_id,
-            "source_version": TIMELINE_SOURCE_VERSION,
-            "items": points,
+            "source_version": "student_state_v3" if self.state_service.model_version == "student_state_v3" else TIMELINE_SOURCE_VERSION,
+            "timeline_schema_version": TIMELINE_SOURCE_VERSION,
+            "items": list(points),
             "next_cursor": None,
         }
 
@@ -477,6 +552,8 @@ class StudentTimelineService:
         state: dict[str, Any],
         previous_state: dict[str, Any] | None,
     ) -> dict[str, Any]:
+        if state.get("source_version") == "student_state_v3":
+            return self._build_v3_point(report, state, previous_state)
         summary = state.get("summary") if isinstance(state.get("summary"), dict) else {}
         mastery = state.get("mastery") if isinstance(state.get("mastery"), list) else []
         literacy = state.get("literacy") if isinstance(state.get("literacy"), list) else []
@@ -547,3 +624,28 @@ class StudentTimelineService:
                 "weak_questions": list(evidence.get("weak_questions") or [])[:10],
             },
         }
+
+    @staticmethod
+    def _build_v3_point(report, state, previous):
+        observed = {r["skill_id"]: r for r in state["mastery"] if r["value_kind"] == "observed_score"}
+        prior = {r["skill_id"]: r for r in previous["mastery"] if r["value_kind"] == "observed_score"} if previous else {}
+        status = state["summary"]["comparison_status"]
+        observed_at, time_source = report_time(report)
+        previous_time = previous["evidence"]["recent_reports"][0]["observed_at"] if previous and previous["evidence"]["recent_reports"] else ""
+        if status == "comparable" and (not previous_time or not observed_at or observed_at <= previous_time):
+            status = "insufficient_evidence"
+        summary = dict(state["summary"], comparison_status=status)
+        delta = {"comparison_status": status, "overall_mastery": None, "overall_literacy": None,
+                 "weak_skill_count": None, "strong_skill_count": None}
+        if status == "comparable":
+            for key in ("overall_mastery", "weak_skill_count", "strong_skill_count"):
+                delta[key] = round(summary[key] - previous["summary"][key], 4)
+        weak = [r for r in observed.values() if r["value"] < .6]
+        strong = [r for r in observed.values() if r["value"] >= .8]
+        return {"report_id": report.get("job_id", ""), "project_id": report.get("project_id", ""),
+                "title": report.get("title", ""), "subject": report.get("subject", ""), "grade": report.get("grade", ""),
+                "reviewed_at": report.get("reviewed_at", ""), "observed_at": observed_at, "time_source": time_source,
+                "summary": summary, "delta": delta, "weak_skills": weak[:5], "strong_skills": strong[:5],
+                "improved_skills": [r for k,r in observed.items() if k in prior and prior[k]["value"] < .6 <= r["value"]][:5] if status == "comparable" else [],
+                "new_weak_skills": [r for r in weak if r["skill_id"] in prior and prior[r["skill_id"]]["value"] >= .6][:5] if status == "comparable" else [],
+                "literacy": state["literacy"][:5], "evidence": state["evidence"]}

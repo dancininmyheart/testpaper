@@ -27,31 +27,42 @@ export interface StudentProjectHistory {
 }
 
 export interface StudentStateSummary {
-  overall_mastery: number;
-  overall_literacy: number;
+  overall_mastery: number | null;
+  overall_literacy: number | null;
   risk_level: string;
   exam_count: number;
   weak_skill_count: number;
   strong_skill_count: number;
   recommendations: string[];
+  comparison_status?: "comparable" | "insufficient_evidence" | "not_comparable";
 }
 
-export interface StudentStateMasteryItem {
+export interface LearningEvidenceMetadata {
+  value_kind?: "observed_score" | "profile_estimate" | "legacy_unknown";
+  question_count?: number;
+  assessment_count?: number;
+  effective_assessment_count?: number;
+  uncertainty?: number | null;
+  uncertainty_reason?: string;
+  staleness_days?: number | null;
+}
+
+export interface StudentStateMasteryItem extends LearningEvidenceMetadata {
   skill_id: string;
   name: string;
-  value: number;
+  value: number | null;
   trend: string;
-  confidence: number;
+  confidence: number | null;
   evidence_count: number;
   last_seen_at?: string;
 }
 
-export interface StudentStateLiteracyItem {
+export interface StudentStateLiteracyItem extends LearningEvidenceMetadata {
   literacy_id: string;
   name: string;
-  value: number;
+  value: number | null;
   trend: string;
-  confidence: number;
+  confidence: number | null;
   evidence_count: number;
   last_seen_at?: string;
 }
@@ -68,10 +79,11 @@ export interface StudentStateSnapshot {
 }
 
 export interface StudentTimelineDelta {
-  overall_mastery: number;
-  overall_literacy: number;
+  overall_mastery: number | null;
+  overall_literacy: number | null;
   weak_skill_count: number;
   strong_skill_count: number;
+  comparison_status?: "comparable" | "insufficient_evidence" | "not_comparable";
 }
 
 export interface StudentTimelineItem {
@@ -81,6 +93,8 @@ export interface StudentTimelineItem {
   subject: string;
   grade: string;
   reviewed_at: string;
+  observed_at?: string | null;
+  time_source?: string;
   summary: StudentStateSummary;
   delta: StudentTimelineDelta;
   weak_skills: StudentStateMasteryItem[];

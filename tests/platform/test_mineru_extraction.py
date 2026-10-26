@@ -647,7 +647,7 @@ def test_persist_mineru_artifacts_writes_developer_files(tmp_path: Path):
     assert Path(manifest["manifest_path"]).is_file()
 
 
-def test_project_review_prefers_mineru_artifact_content(monkeypatch, tmp_path: Path):
+def test_project_review_prefers_database_content_when_artifacts_exist(monkeypatch, tmp_path: Path):
     monkeypatch.setenv("APP_DB_PATH", str(tmp_path / "app.db"))
     monkeypatch.setenv("APP_STORAGE_ROOT", str(tmp_path / "storage"))
     monkeypatch.setenv("WORKER_ENABLED", "false")
@@ -705,8 +705,8 @@ def test_project_review_prefers_mineru_artifact_content(monkeypatch, tmp_path: P
     assert response.status_code == 200
     payload = response.get_json()["data"]
     assert payload["source"] == "mineru"
-    assert payload["questions"][0]["content"] == "完整题干\n![图](images/diagram.png)"
-    assert payload["questions"][0]["image_refs"] == ["images/diagram.png"]
+    assert payload["questions"][0]["content"] == "old truncated"
+    assert payload["questions"][0]["image_refs"] == []
 
 
 def test_mineru_project_review_includes_saved_reference_answers(monkeypatch, tmp_path: Path):

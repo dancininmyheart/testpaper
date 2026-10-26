@@ -1,11 +1,10 @@
-import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
-import { listProjects } from "../api/projects";
+import { useProjects } from "../hooks/useProjects";
 import Button from "../components/ui/Button";
 import EmptyState from "../components/layout/EmptyState";
 
 export default function ReportCenter() {
-  const { data: projects = [] } = useQuery({ queryKey: ["projects"], queryFn: listProjects });
+  const { data: projects = [] } = useProjects();
   const completed = projects.filter((p) => p.status === "completed");
 
   return (

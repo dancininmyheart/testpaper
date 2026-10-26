@@ -4,6 +4,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
+from backend.application.ports.analysis_runner import AnalysisRunner
 from backend.domain.pipeline import AnalysisPipelineContext, AnalysisStageRun, DocumentPage
 
 from .legacy_adapter import LegacyAnalysisAdapter, LegacyAnalysisRunner, normalize_stage_status
@@ -39,6 +40,9 @@ class AnalysisWorkflow:
     The v1 pipeline owns the uploaded paper + answer sheet + answer key path.
     Other input modes use an explicit legacy adapter so they remain stable while
     stages are migrated incrementally.
+
+    Implements :class:`AnalysisRunner` so it can be plugged into
+    :class:`AnalysisService` via the unified runner seam.
     """
 
     def __init__(self, *, legacy_runner: LegacyAnalysisRunner):
@@ -150,17 +154,18 @@ class AnalysisWorkflow:
         if not input_mode:
             raise ValueError("input_mode is required")
 
-        result, legacy_stage_logs, legacy_elapsed_ms = self.legacy.run(payload)
+        legacy_result = self.legacy.run(payload)
+        result = legacy_result.result
         self._record(
             stage_logs,
             "02_legacy_analysis_adapter",
             "succeeded",
-            time.perf_counter() - (legacy_elapsed_ms / 1000.0),
-            delegated_stage_count=len(legacy_stage_logs),
+            time.perf_counter(),
+            delegated_stage_count=len(legacy_result.stage_logs),
         )
         self._record(stage_logs, "03_collect_result", "succeeded", time.perf_counter(), result_keys=len(result.keys()))
 
-        all_stage_logs = stage_logs + legacy_stage_logs
+        all_stage_logs = stage_logs + legacy_result.stage_logs
         self._attach_process(result, workflow="AnalysisWorkflow_legacy_fallback", stage_logs=all_stage_logs)
         return AnalysisWorkflowResult(
             result=result,
@@ -212,7 +217,9 @@ class AnalysisWorkflow:
         def ensure_legacy_result() -> dict[str, Any]:
             nonlocal legacy_result, legacy_stage_logs
             if legacy_result is None:
-                legacy_result, legacy_stage_logs, _ = self.legacy.run(payload)
+                legacy_run_result = self.legacy.run(payload)
+                legacy_result = legacy_run_result.result
+                legacy_stage_logs = legacy_run_result.stage_logs
                 legacy_result.setdefault("student_id", ctx.student_id)
                 legacy_result.setdefault("input_mode", ctx.input_mode)
             return legacy_result

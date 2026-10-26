@@ -51,6 +51,7 @@ _ALLOWED: dict[PaperProjectStatus, frozenset[PaperProjectStatus]] = {
         PaperProjectStatus.ERROR,
     }),
     PaperProjectStatus.REVIEW_RECOGNITION: frozenset({
+        PaperProjectStatus.RECOGNIZING,
         PaperProjectStatus.REVIEW_SCORES,
         PaperProjectStatus.ERROR,
     }),
@@ -59,6 +60,7 @@ _ALLOWED: dict[PaperProjectStatus, frozenset[PaperProjectStatus]] = {
         PaperProjectStatus.ERROR,
     }),
     PaperProjectStatus.REVIEW_SCORES: frozenset({
+        PaperProjectStatus.RECOGNIZING,
         PaperProjectStatus.COMPLETED,
         PaperProjectStatus.PROFILING,
         PaperProjectStatus.ERROR,
@@ -80,6 +82,11 @@ _ALLOWED: dict[PaperProjectStatus, frozenset[PaperProjectStatus]] = {
     }),
     PaperProjectStatus.ERROR: frozenset({
         PaperProjectStatus.DRAFT,
+        # Recovery commands also require matching failed operation and complete inputs.
+        PaperProjectStatus.EXTRACTING,
+        PaperProjectStatus.GENERATING_ANSWERS,
+        PaperProjectStatus.RECOGNIZING,
+        PaperProjectStatus.GENERATING_PAPER,
     }),
 }
 

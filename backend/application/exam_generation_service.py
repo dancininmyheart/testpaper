@@ -99,6 +99,8 @@ def adapt_project_questions(
 
 
 class ExamGenerationService:
+    _SNAPSHOT_OPTION_KEYS = ("models", "model_providers", "temperature", "batch_size",
+                             "scenario_threshold", "curriculum_level", "graph_mode", "prompts")
     def __init__(
         self,
         *,
@@ -120,19 +122,35 @@ class ExamGenerationService:
         )
         return config
 
-    def run_generation(self, *, project_id: str, progress_callback=None, host_url: str = "") -> str:
+    def snapshot_options(self) -> dict[str, Any]:
+        config = self.build_generation_config("")
+        options = {key: config[key] for key in self._SNAPSHOT_OPTION_KEYS if key in config}
+        options["active_provider"] = config.get("api", {}).get("active_provider", "ds")
+        return json.loads(json.dumps(options, ensure_ascii=False))
+
+    def run_generation(self, *, project_id: str, progress_callback=None, host_url: str = "",
+                       questions: list[dict[str, Any]] | None = None, output_dir: Path | None = None,
+                       generation_options: dict[str, Any] | None = None) -> str:
         _ensure_in_syspath()
         from exam_generator.pipeline import ExamGenerationPipeline
 
-        questions_raw = self.paper_repo.get_questions(project_id)
-        ref_answers = self.paper_repo.get_reference_answers(project_id)
-        adapted = adapt_project_questions(questions_raw, ref_answers)
-
-        logger.info("[exam_gen] project=%s question_count=%d ref_answer_count=%d",
-                     project_id, len(adapted), len(ref_answers))
+        if questions is None:
+            questions_raw = self.paper_repo.get_questions(project_id)
+            ref_answers = self.paper_repo.get_reference_answers(project_id)
+            adapted = adapt_project_questions(questions_raw, ref_answers)
+        else:
+            adapted = questions
+        logger.info("[exam_gen] project=%s question_count=%d", project_id, len(adapted))
         print(f"[exam_gen] Starting generation: project={project_id}, {len(adapted)} questions")
 
         config = self.build_generation_config(project_id)
+        for key in self._SNAPSHOT_OPTION_KEYS:
+            if generation_options and key in generation_options:
+                config[key] = generation_options[key]
+        if generation_options and "active_provider" in generation_options:
+            config["api"]["active_provider"] = generation_options["active_provider"]
+        if output_dir is not None:
+            config["paths"]["output_dir"] = str(self.storage._resolve_under_root(str(output_dir)))
 
         provider = config["api"].get("active_provider", "ds")
         api_key = config["api"].get(f"{provider}_key", "")
@@ -164,14 +182,16 @@ class ExamGenerationService:
 
         import shutil
         dest_md = os.path.join(output_dir_rel, "generated_exam.md")
-        shutil.copy2(result_path, dest_md)
+        if Path(result_path).resolve() != Path(dest_md).resolve():
+            shutil.copy2(result_path, dest_md)
         logger.info("[exam_gen] Final output: %s", dest_md)
         print(f"[exam_gen] Generation complete: {dest_md}")
 
         pdf_src = os.path.splitext(result_path)[0] + ".pdf"
         dest_pdf = os.path.join(output_dir_rel, "generated_exam.pdf")
         if os.path.exists(pdf_src):
-            shutil.copy2(pdf_src, dest_pdf)
+            if Path(pdf_src).resolve() != Path(dest_pdf).resolve():
+                shutil.copy2(pdf_src, dest_pdf)
             logger.info("[exam_gen] PDF output: %s", dest_pdf)
             print(f"[exam_gen] PDF copied: {dest_pdf}")
         else:
@@ -181,6 +201,13 @@ class ExamGenerationService:
 
     def get_generated_paper_path(self, project_id: str) -> str:
         output_dir = Path(self.storage.root) / "generated_exams" / project_id
+        extra = self.paper_repo.get_project_extra(project_id) or {}
+        published = extra.get("generated_paper_path")
+        if published:
+            candidate = Path(str(published)).resolve()
+            if candidate.is_relative_to(output_dir.resolve()) and candidate.is_file():
+                return str(candidate)
+            return ""
         md_path = output_dir / "generated_exam.md"
         if md_path.is_file():
             return str(md_path)

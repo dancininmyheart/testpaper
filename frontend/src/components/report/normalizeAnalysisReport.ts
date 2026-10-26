@@ -7,6 +7,11 @@ export interface ReportMetric {
 
 export interface ReportQuestionItem {
   id: string;
+  identity: string;
+  questionId: string;
+  subQuestionId: string;
+  score: number | null;
+  maxScore: number | null;
   title: string;
   questionText: string;
   knowledgePoints: string[];
@@ -16,6 +21,11 @@ export interface ReportQuestionItem {
   issue: string;
   suggestion: string;
   evidence: string;
+  gradingStatus: string;
+  gradingSource: string;
+  referenceSource: string;
+  reviewRequired: boolean;
+  conflicts: string[];
 }
 
 export interface ReportWeakness {
@@ -33,6 +43,9 @@ export interface ReportMasteryItem {
   skill: string;
   value: number | null;
   label: string;
+  valueKind: string;
+  questionCount: number | null;
+  assessmentCount: number | null;
 }
 
 export interface ReportErrorItem {
@@ -52,6 +65,10 @@ export interface ReportLiteracyItem {
   reason: string;
   suggestion: string;
   confidence: number | null;
+  valueKind: string;
+  uncertainty: number | null;
+  questionCount: number | null;
+  assessmentCount: number | null;
 }
 
 export interface NormalizedAnalysisReport {
@@ -129,8 +146,14 @@ function formatPercent(value: number | null): string {
 }
 
 function resolveQuestionScore(item: UnknownRecord): { score: number | null; maxScore: number | null } {
+  if (item.review_required === true || (item.grading_status != null && item.grading_status !== "graded")) {
+    return { score: null, maxScore: null };
+  }
   const maxScore = numberValue(item.max_score ?? item.full_score ?? item.points);
   const rawScore = numberValue(item.score);
+  if (item.grading_status === "graded" && (maxScore == null || maxScore <= 0 || rawScore == null || rawScore < 0 || rawScore > maxScore)) {
+    return { score: null, maxScore: null };
+  }
   if (rawScore != null) return { score: rawScore, maxScore };
 
   const deductedScore = numberValue(item.deducted_score ?? item.lost_score ?? item.score_deduction);
@@ -147,6 +170,17 @@ function resolveQuestionScore(item: UnknownRecord): { score: number | null; maxS
 }
 
 function readableStatus(item: UnknownRecord, score: number | null, maxScore: number | null): string {
+  if (item.review_required === true) return "待审查";
+  if (item.grading_status === "missing") return "未评分";
+  if (item.grading_status === "ungradable") return "无法评分";
+  if (item.grading_status != null) {
+    const binary = item.correct ?? item.is_correct;
+    if (item.grading_status === "graded" && item.score == null && item.max_score == null && typeof binary === "boolean") {
+      return binary ? "正确" : "需订正";
+    }
+    if (item.grading_status !== "graded" || score == null || maxScore == null) return "暂无判断";
+    return score >= maxScore ? "正确" : score > 0 ? "部分正确" : "需订正";
+  }
   const correct = item.is_correct ?? item.correct;
   if (typeof correct === "boolean") {
     if (correct) return "正确";
@@ -156,11 +190,14 @@ function readableStatus(item: UnknownRecord, score: number | null, maxScore: num
 
   const raw = firstText(item, ["status", "judgement", "result", "correctness"]);
   if (raw) {
-    const lower = raw.toLowerCase();
-    if (lower.includes("correct") || raw.includes("正确")) return "正确";
-    if (lower.includes("partial") || raw.includes("部分")) return "部分正确";
-    if (lower.includes("wrong") || lower.includes("incorrect") || raw.includes("错误")) return "需订正";
-    if (lower.includes("missing") || lower.includes("blank") || raw.includes("空")) return "未作答";
+    const status = raw.toLowerCase().replace(/[\s-]+/g, "_");
+    const labels: Record<string, string> = {
+      correct: "正确", right: "正确", 正确: "正确",
+      incorrect: "需订正", wrong: "需订正", 不正确: "需订正", 错误: "需订正", 需订正: "需订正",
+      partial: "部分正确", partial_correct: "部分正确", partially_correct: "部分正确", partly_correct: "部分正确", 部分正确: "部分正确",
+      missing: "未作答", blank: "未作答", unanswered: "未作答", 未作答: "未作答", 未答: "未作答", 空白: "未作答",
+    };
+    if (Object.prototype.hasOwnProperty.call(labels, status)) return labels[status];
   }
   if (score != null && maxScore != null) {
     if (maxScore > 0 && score >= maxScore) return "正确";
@@ -341,6 +378,11 @@ function normalizeQuestion(
 
   return {
     id,
+    identity: JSON.stringify([parentId || id, text(item.sub_question_id)]),
+    questionId: parentId || id,
+    subQuestionId: text(item.sub_question_id),
+    score,
+    maxScore: numberValue(item.max_score ?? item.full_score ?? item.points),
     title: `第 ${id} 题`,
     questionText: firstText(
       item,
@@ -350,6 +392,11 @@ function normalizeQuestion(
     knowledgePoints: uniqueStrings([...resolveQuestionSkills(item, skillAliasMap), ...lookupSkills]),
     studentAnswer,
     result: readableStatus(item, score, maxScore),
+    gradingStatus: firstText(item, ["grading_status"], "legacy_unknown"),
+    gradingSource: firstText(item, ["grading_source"], "legacy_unknown"),
+    referenceSource: firstText(item, ["reference_source"], "legacy_unknown"),
+    reviewRequired: item.review_required === true,
+    conflicts: stringList(item.grading_conflicts),
     errorType,
     issue: resolvedIssue,
     suggestion: firstText(
@@ -388,6 +435,9 @@ function normalizeMastery(item: UnknownRecord, skillAliasMap: Map<string, string
     skill: firstSkillName(item, ["skill_name", "name", "skill_id"], skillAliasMap, "未命名知识点"),
     value,
     label: formatPercent(value),
+    valueKind: firstText(item, ["value_kind"], "legacy_unknown"),
+    questionCount: numberValue(item.question_count),
+    assessmentCount: numberValue(item.assessment_count),
   };
 }
 
@@ -437,6 +487,10 @@ function normalizeLiteracyEntry(item: UnknownRecord): ReportLiteracyItem | null 
     reason: firstText(item, ["reason"], ""),
     suggestion: firstText(item, ["suggestion"], ""),
     confidence: normalizeLiteracyValue(item.confidence),
+    valueKind: firstText(item, ["value_kind"], "legacy_unknown"),
+    uncertainty: numberValue(item.uncertainty),
+    questionCount: numberValue(item.question_count),
+    assessmentCount: numberValue(item.assessment_count),
   };
 }
 
@@ -486,8 +540,20 @@ export function normalizeAnalysisReport(input: unknown): NormalizedAnalysisRepor
   const questionTextLookup = buildQuestionTextLookup(report);
   const skillAliasMap = buildSkillAliasMap(report);
   const questionSkillLookup = buildQuestionSkillLookup(report, skillAliasMap);
-  const questions = pickAnswerItems(report).map((item, index) =>
+  const answerItems = pickAnswerItems(report);
+  const questions = answerItems.map((item, index) =>
     normalizeQuestion(item, index, questionTextLookup, questionSkillLookup, skillAliasMap)
+  );
+  const scoreTotals = answerItems.reduce<{ score: number; maxScore: number }>(
+    (acc, item) => {
+      const scoreInfo = resolveQuestionScore(item);
+      if (scoreInfo.score != null && scoreInfo.maxScore != null && scoreInfo.maxScore > 0) {
+        acc.score += scoreInfo.score;
+        acc.maxScore += scoreInfo.maxScore;
+      }
+      return acc;
+    },
+    { score: 0, maxScore: 0 },
   );
   const totalQuestions = numberValue(mapping.total_questions) ?? questions.length;
   const mappedQuestions = numberValue(mapping.mapped_questions) ?? questions.length;
@@ -500,6 +566,7 @@ export function normalizeAnalysisReport(input: unknown): NormalizedAnalysisRepor
     generatedAt: firstText(process, ["finished_at", "updated_at", "started_at"], firstText(report, ["finished_at", "updated_at"], "")),
     summary: firstText(profile, ["summary"], "暂无数据"),
     metrics: [
+      { label: "总得分", value: scoreTotals.maxScore > 0 ? `${scoreTotals.score}/${scoreTotals.maxScore}` : "暂无数据", helper: "按题目得分、扣分或正误判定推导", tone: scoreTotals.maxScore > 0 ? "success" : "muted" },
       { label: "题目总数", value: String(totalQuestions), helper: "本次报告覆盖的题目数量", tone: "primary" },
       { label: "已匹配题目", value: `${mappedQuestions}/${totalQuestions || "暂无数据"}`, helper: "题目与作答匹配情况", tone: mappedQuestions < totalQuestions ? "warning" : "success" },
       { label: "主要薄弱点", value: String(weaknesses.length), helper: "系统识别出的重点提升方向", tone: weaknesses.length > 0 ? "warning" : "success" },

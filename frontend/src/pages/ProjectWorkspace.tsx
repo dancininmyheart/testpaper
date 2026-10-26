@@ -1,11 +1,10 @@
 import { useEffect, useState, useMemo } from "react";
 import { useParams, useNavigate, Link } from "react-router-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, Sparkles, Settings, Eye, CheckCircle2, ChevronRight, UploadCloud, Cpu, Award, RefreshCw, FileText, Download } from "lucide-react";
+import { ArrowLeft, Sparkles, Settings, Eye, CheckCircle2, ChevronRight, UploadCloud, Cpu, Award, RefreshCw, FileText, Download, Users } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
-import rehypeRaw from "rehype-raw";
 import { getProject, uploadProjectFiles, uploadAnswerKeyFiles, triggerExtraction, generateReferenceAnswers, analyzeAnswerSheet, listProjectStudentRuns, mineruParse, mineruLlmParse, mineruTagKnowledge, mineruVlmMatch, mineruSave, generateSimilarPaper, downloadGeneratedPaper, fetchGeneratedPaperContent, downloadGeneratedPaperPdf, resetProjectToReady, type ModelProfiles } from "../api/projects";
 import { listStudents } from "../api/students";
 import Badge from "../components/ui/Badge";
@@ -104,7 +103,8 @@ export default function ProjectWorkspace() {
 
   const phases: PhaseState[] = useMemo(() => {
     if (!project) return [];
-    const st = project.status;
+    // A retryable generation failed after preparation and answer review completed.
+    const st = project.status === "error" && project.can_retry_generation ? "generating_paper" : project.status;
     const hasReferenceAnswers = (project.reference_answer_count ?? 0) > 0;
     const needsReferenceAnswers = st === "ready" && !hasReferenceAnswers;
     const canStartGrading = st === "ready" && hasReferenceAnswers;
@@ -309,7 +309,6 @@ export default function ProjectWorkspace() {
     setActionMessage(null);
     try {
       await generateSimilarPaper(id!);
-      setActionMessage("试卷生成已启动，系统正在依次分析知识点、设计情境、生成新题目。请耐心等待...");
       queryClient.invalidateQueries({ queryKey: ["project", id] });
     } catch (e: any) {
       setActionError(e?.message || "试卷生成失败，请检查后端服务是否运行");
@@ -387,6 +386,7 @@ export default function ProjectWorkspace() {
     const canStartGrading = project.status === "ready" && hasReferenceAnswers;
     const canInspectQuestions = project.question_count > 0;
     const canInspectReferenceAnswers = hasReferenceAnswers;
+    const canRetryGeneration = project.status === "error" && project.can_retry_generation === true;
     const phase2Done = !["draft","error","extracting","review_questions","generating_answers","review_answers"].includes(project.status);
   const renderInspectionLinks = (size: "sm" | "md" = "sm") => {
     if (!canInspectQuestions && !canInspectReferenceAnswers) return null;
@@ -445,11 +445,18 @@ export default function ProjectWorkspace() {
           )}
         </div>
         {project.status === "completed" && (
-          <Link to={`/projects/${project.project_id}/scoring`}>
-            <Button variant="primary" className="shadow-md shadow-indigo-100">
-              <Award className="w-4 h-4 mr-1.5" /> 查看学情报告
-            </Button>
-          </Link>
+          <div className="flex items-center gap-3">
+            <Link to={`/projects/${project.project_id}/portrait`}>
+              <Button variant="secondary" className="border-indigo-200 text-primary">
+                <Users className="w-4 h-4 mr-1.5" /> 群体画像
+              </Button>
+            </Link>
+            <Link to={`/projects/${project.project_id}/scoring`}>
+              <Button variant="primary" className="shadow-md shadow-indigo-100">
+                <Award className="w-4 h-4 mr-1.5" /> 查看学情报告
+              </Button>
+            </Link>
+          </div>
         )}
         {phase2Done && !["generating_paper","paper_ready"].includes(project.status) && !generatingPaper && (
           <Button variant="secondary" onClick={handleGenerateSimilarPaper} className="border-indigo-200 text-primary">
@@ -479,6 +486,17 @@ export default function ProjectWorkspace() {
           </Button>
         )}
       </div>
+
+      {canRetryGeneration && (
+        <div className="rounded-card border border-red-100 bg-red-50/50 p-4 space-y-3">
+          <p className="text-sm font-semibold text-red-700">相似试卷生成失败，可使用已确认的试题重新尝试。</p>
+          <Button variant="secondary" onClick={handleGenerateSimilarPaper} disabled={generatingPaper}>
+            <RefreshCw className={`w-4 h-4 mr-1.5 ${generatingPaper ? "animate-spin" : ""}`} />
+            {generatingPaper ? "正在提交重试..." : "重试生成相似试卷"}
+          </Button>
+          {actionError && <p role="alert" className="text-xs text-red-600">{actionError}</p>}
+        </div>
+      )}
 
       {/* Model Profiles selector */}
       <div className="bg-white border border-slate-100 rounded-card p-5 shadow-premium flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
@@ -554,7 +572,7 @@ export default function ProjectWorkspace() {
 
             {(phase.phase === 2 && (phase.status === "active" || phase.status === "done")) && !mineruRunning && (
               <div className="space-y-4">
-                {(project.status === "draft" || project.status === "error" || project.status === "extracting" || project.status === "review_questions") && (
+                {!canRetryGeneration && (project.status === "draft" || project.status === "error" || project.status === "extracting" || project.status === "review_questions") && (
                   <div className="flex flex-wrap gap-3">
                     <Button variant="primary" onClick={handleMineru} disabled={extracting} className="shadow-md shadow-indigo-100">
                       <Cpu className="w-4 h-4 mr-1.5" />
@@ -825,7 +843,7 @@ export default function ProjectWorkspace() {
                   <div className="paper-preview bg-white border border-gray-200 rounded-btn p-6 max-h-[500px] overflow-y-auto text-sm leading-relaxed">
                     <ReactMarkdown
                       remarkPlugins={[remarkMath as any]}
-                      rehypePlugins={[rehypeKatex as any, rehypeRaw]}
+                      rehypePlugins={[rehypeKatex as any]}
                     >
                       {paperContent.content}
                     </ReactMarkdown>

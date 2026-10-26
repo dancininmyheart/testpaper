@@ -58,6 +58,32 @@ def test_unknown_api_route_returns_404_json_not_spa(monkeypatch):
     assert payload["error"]["code"] == "HTTP_404"
 
 
+def test_api_internal_error_does_not_expose_exception_message(monkeypatch):
+    with _workspace_temp_dir() as tmp:
+        monkeypatch.setenv("APP_DB_PATH", str(tmp / "app.db"))
+        monkeypatch.setenv("APP_STORAGE_ROOT", str(tmp / "storage"))
+        monkeypatch.setenv("WORKER_ENABLED", "false")
+
+        from backend.main import create_app
+
+        app = create_app(start_worker=False)
+
+        @app.get("/api/v1/boom")
+        def _boom():
+            raise RuntimeError("secret backend detail")
+
+        try:
+            response = app.test_client().get("/api/v1/boom")
+        finally:
+            app.config["ctx"].close()
+
+    assert response.status_code == 500
+    payload = response.get_json()
+    assert payload["ok"] is False
+    assert payload["error"]["code"] == "INTERNAL_ERROR"
+    assert payload["error"]["message"] == "internal server error"
+
+
 def test_project_file_content_disposition_supports_chinese_filename():
     from backend.application.paper_project_artifacts import content_disposition_header
 

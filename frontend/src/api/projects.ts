@@ -12,6 +12,7 @@ export interface ProjectData {
   reference_answer_count?: number;
   created_at: string;
   error_message?: string;
+  can_retry_generation?: boolean;
 }
 
 export interface ModelProfiles {
@@ -72,6 +73,8 @@ export async function triggerExtraction(projectId: string, profiles?: ModelProfi
 export async function getProjectReview(projectId: string): Promise<{
   questions: Array<Record<string, unknown>>;
   files: Record<string, Array<Record<string, unknown>>>;
+  reference_manifest_hash?: string | null;
+  reference_answers?: Array<Record<string, unknown>>;
 }> {
   return apiGet(`/paper-projects/${encodeURIComponent(projectId)}/review`);
 }
@@ -109,8 +112,9 @@ export async function uploadAnswerKeyFiles(
   return apiPostForm(appendModelProfileQuery(`/paper-projects/${encodeURIComponent(projectId)}/stage/upload-answer-key`, profiles), form);
 }
 
-export async function approveReferenceAnswers(projectId: string): Promise<{ status: string }> {
-  return apiPost(`/paper-projects/${encodeURIComponent(projectId)}/stage/approve-answers`);
+export async function approveReferenceAnswers(projectId: string, expectedManifestHash?: string | null): Promise<{ status: string }> {
+  return apiPost(`/paper-projects/${encodeURIComponent(projectId)}/stage/approve-answers`,
+    expectedManifestHash ? { expected_manifest_hash: expectedManifestHash } : undefined);
 }
 
 export async function approveRecognition(projectId: string): Promise<{ status: string }> {
@@ -118,10 +122,11 @@ export async function approveRecognition(projectId: string): Promise<{ status: s
 }
 
 export async function analyzeAnswerSheet(
-  projectId: string, studentId: string, files: File[], profiles?: ModelProfiles
+  projectId: string, studentId: string, files: File[], profiles?: ModelProfiles & { assessmentTime?: string }
 ): Promise<{ job_id: string; project_id: string; student_id: string; status: string }> {
   const form = new FormData();
   form.append("student_id", studentId);
+  if (profiles?.assessmentTime) form.append("assessment_time", profiles.assessmentTime);
   if (profiles?.visionProfile) form.append("vision_profile", profiles.visionProfile);
   if (profiles?.textProfile) form.append("text_profile", profiles.textProfile);
   files.forEach((f) => form.append("answer_sheet_files", f));
@@ -145,14 +150,19 @@ export async function getProjectReport(projectId: string): Promise<Record<string
   return apiGet(`/paper-projects/${encodeURIComponent(projectId)}/report`);
 }
 
-export async function approveScores(projectId: string): Promise<{ status: string }> {
-  return apiPost(`/paper-projects/${encodeURIComponent(projectId)}/approve-scores`);
+export interface ScoreApproval {
+  expected_result_hash?: string;
+  score_overrides?: Array<{ question_id: string; sub_question_id?: string; score: number; max_score: number }>;
+}
+
+export async function approveScores(projectId: string, approval?: ScoreApproval): Promise<{ status: string }> {
+  return apiPost(`/paper-projects/${encodeURIComponent(projectId)}/approve-scores`, approval);
 }
 
 export async function approveStudentRunScores(
-  projectId: string, jobId: string
+  projectId: string, jobId: string, approval?: ScoreApproval
 ): Promise<{ project_id: string; job_id: string; student_id: string; status: string }> {
-  return apiPost(`/paper-projects/${encodeURIComponent(projectId)}/student-runs/${encodeURIComponent(jobId)}/approve-scores`);
+  return apiPost(`/paper-projects/${encodeURIComponent(projectId)}/student-runs/${encodeURIComponent(jobId)}/approve-scores`, approval);
 }
 
 export async function deleteProject(projectId: string): Promise<{ deleted: boolean }> {
@@ -202,4 +212,50 @@ export async function mineruVlmMatch(projectId: string, profiles?: ModelProfiles
 
 export async function mineruSave(projectId: string): Promise<Record<string, unknown>> {
   return apiPost(`/paper-projects/${encodeURIComponent(projectId)}/mineru/save`, undefined, { timeout: MINERU_REQUEST_TIMEOUT_MS });
+}
+
+// Group portrait endpoints
+export interface ProjectStudent {
+  revision_id: number;
+  student_pk: number;
+  student_id: string;
+  total_score: number;
+  max_score: number;
+  score_rate: number;
+  reviewed_at?: string;
+  context_hash?: string;
+}
+
+export interface EvidenceDetail {
+  revision_id: number;
+  student_pk: number;
+  student_id: string;
+  project_id: string;
+  owner_user_id: number;
+  learning_context?: Record<string, unknown>;
+  context_hash?: string;
+  evidence_rows: Array<{
+    question_id: string;
+    student_score: number;
+    max_score: number;
+    skills?: string[];
+    student_answer?: string;
+    correct_answer?: string;
+    judgement?: string;
+  }>;
+  reviewed_at?: string;
+  observed_at?: string;
+  time_source?: string;
+}
+
+export async function getProjectStudents(projectId: string): Promise<{
+  project_id: string;
+  students: ProjectStudent[];
+  total_count: number
+}> {
+  return apiGet(`/projects/${encodeURIComponent(projectId)}/students`);
+}
+
+export async function getEvidenceDetail(revisionId: number): Promise<EvidenceDetail> {
+  return apiGet(`/portraits/evidence/${revisionId}`);
 }

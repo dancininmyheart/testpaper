@@ -1,8 +1,6 @@
 from __future__ import annotations
 
 import json
-import os
-import threading
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +13,7 @@ from backend.api.deps import (
     _parse_json_body,
     _parse_student_ids,
     _read_uploads,
+    _require_project_access,
     _require_user,
 )
 from backend.application.paper_project_artifacts import (
@@ -30,9 +29,27 @@ from backend.application.paper_project_artifacts import (
     reference_answer_review_state as _reference_answer_review_state,
 )
 from backend.application.paper_service import PaperProjectCreateInput
+from backend.application.generated_paper_artifacts import resolve_generated_path
+from backend.domain.errors import ProjectConflict
 from backend.domain.state_machine import InvalidProjectTransition
 
 bp = Blueprint("paper_projects", __name__)
+
+
+@bp.errorhandler(ValueError)
+@bp.errorhandler(LookupError)
+def _handle_command_validation(exc):
+    return _json_response({"ok": False, "error": {"code": "INVALID_REQUEST", "message": str(exc)}}, status_code=400)
+
+
+@bp.before_request
+def _authorize_project_route():
+    project_id = (request.view_args or {}).get("project_id")
+    if project_id is None:
+        return None
+    user, _ = _require_user("teacher", "admin")
+    _require_project_access(user, str(project_id))
+    return None
 
 
 def _enrich_questions_with_skill_display(questions: list[dict[str, Any]]) -> None:
@@ -122,7 +139,8 @@ def get_paper_project(project_id: str):
     project = ctx.paper_service.get_project(project_id)
     if project is None:
         raise ApiError(status_code=404, message="project not found")
-    return _json_response(project.__dict__)
+    return _json_response({**project.__dict__,
+                           "can_retry_generation": ctx.paper_generation_service.can_retry_project(project_id)})
 
 
 @bp.delete("/api/v1/paper-projects/<project_id>")
@@ -489,149 +507,31 @@ def upload_paper_project_files(project_id: str):
 
 @bp.post("/api/v1/paper-projects/<project_id>/extract")
 def trigger_paper_extraction(project_id: str):
-    """Trigger paper extraction as an analysis job."""
     ctx = _get_ctx()
     user, _ = _require_user("teacher", "admin")
-    project = ctx.paper_service.get_project(project_id)
-    if project is None:
-        raise ApiError(status_code=404, message="project not found")
-    if project.status not in {"draft", "error"}:
-        raise ApiError(status_code=400, message=f"project status is {project.status}, expected draft or error")
-
-    # Check files exist before creating extraction job
-    files = ctx.paper_repo.list_project_files(project_id)
-    paper_files = [f for f in files if str(f.get("category") or "") == "paper_files"]
-    if not paper_files:
-        raise ApiError(status_code=400, message="请先上传试卷图片文件(paper_files)后再提取试题。当前项目无试卷文件。")
-
-    # Build extraction payload
-    vision_profile = str(request.args.get("vision_profile", "") or "")
-    text_profile = str(request.args.get("text_profile", "") or "")
-    payload = ctx.paper_service.build_payload_for_extraction(
-        project_id,
-        vision_profile=vision_profile,
-        text_profile=text_profile,
+    job_id = ctx.project_command_service.extract(
+        project_id=project_id, actor_user_id=user.id,
+        vision_profile=request.args.get("vision_profile", ""),
+        text_profile=request.args.get("text_profile", ""),
     )
-
-    # Create analysis job linked to this project
-    from backend.application.analysis_service import JobCreateInput
-    job_id = ctx.analysis_service.create_job(
-        request=JobCreateInput(
-            student_id=payload["student_id"],
-            input_mode=payload["input_mode"],
-            vision_profile=vision_profile or None,
-            text_profile=text_profile or None,
-            pre_split_questions=[],
-            selected_answer_blocks=[],
-        ),
-        upload_groups={
-            "paper_files": [],
-            "answer_sheet_files": [],
-            "combined_files": [],
-            "answer_key_files": [],
-        },
-        created_by=user.id,
-    )
-    # Link job to paper project via raw SQL (PaperRepository helper)
-    ctx.paper_repo.update_job_paper_project_id(job_id, project_id)
-
-    # Update project to extracting status
-    ctx.state_service.transition(project_id, "extracting", actor_user_id=user.id)
-
     return _json_response({"job_id": job_id, "project_id": project_id, "status": "extracting"})
 
 
 @bp.post("/api/v1/paper-projects/<project_id>/analyze-students")
 def analyze_students_against_project(project_id: str):
-    """Submit student answer sheets for analysis against a ready paper project."""
     ctx = _get_ctx()
     user, _ = _require_user("teacher", "admin")
-
-    project = ctx.paper_service.get_project(project_id)
-    if project is None:
-        raise ApiError(status_code=404, message="project not found")
-    if project.status != "ready":
-        raise ApiError(status_code=400, message=f"project status is {project.status}, expected ready")
-
-    # Parse student_ids from JSON body or form data
-    student_ids: list[str] = []
-    json_body = request.get_json(silent=True)
-    if json_body and isinstance(json_body, dict):
-        student_ids = _parse_student_ids(json_body)
-
-    # Fall back to single student via form
+    body = request.get_json(silent=True)
+    student_ids = _parse_student_ids(body) if isinstance(body, dict) else []
     if not student_ids:
-        sid = request.form.get("student_id", "").strip()
-        if sid:
-            student_ids = [sid]
-
-    if not student_ids:
-        raise ApiError(status_code=400, message="student_ids or student_id required")
-    for student_id in student_ids:
-        try:
-            ctx.student_service.require_student(student_id=student_id, actor_user_id=user.id)
-        except LookupError as exc:
-            raise ApiError(status_code=400, message=str(exc)) from exc
-        except ValueError as exc:
-            raise ApiError(status_code=400, message=str(exc)) from exc
-
-    # Read answer sheet uploads once — shared across students
-    answer_sheets = _read_uploads("answer_sheet_files")
-    if not answer_sheets:
-        raise ApiError(status_code=400, message="answer_sheet_files required")
-
-    vision_profile = str(request.form.get("vision_profile", "") or "")
-    text_profile = str(request.form.get("text_profile", "") or "")
-
-    # Build answer sheet data URLs (same for all students)
-    answer_sheet_data: list[dict[str, str]] = []
-    for file_name, content, content_type in answer_sheets:
-        from backend.application.paper_service import _encode_data_url, _mime_guess
-        mime = _mime_guess(file_name, content_type)
-        answer_sheet_data.append({
-            "name": file_name,
-            "data_url": _encode_data_url(content=content, mime=mime),
-        })
-
-    # Create one full paper-analysis job per student, sharing the same answer sheet files.
-    from backend.infrastructure.security import make_job_id
-    job_ids: list[str] = []
-    for student_id in student_ids:
-        payload = ctx.paper_service.build_student_payload_override(
-            project_id,
-            student_id,
-            answer_sheet_data,
-            vision_profile=vision_profile,
-            text_profile=text_profile,
-        )
-        payload["_stage_type"] = "recognize"
-
-        job_id = make_job_id()
-        ctx.paper_repo.create_paper_analysis_job(
-            job_id=job_id,
-            student_id=student_id,
-            payload=payload,
-            created_by=user.id,
-            paper_project_id=project_id,
-        )
-        for index, (file_name, content, content_type) in enumerate(answer_sheets, start=1):
-            saved = ctx.storage.save_job_file(
-                job_id=job_id, category="answer_sheet_files",
-                original_name=file_name, content=content, content_type=content_type, index=index,
-            )
-            ctx.analysis_service.repo.add_job_file(
-                job_id=job_id, category=saved.category, file_name=saved.file_name,
-                local_path=saved.local_path, content_type=saved.content_type, size_bytes=saved.size_bytes,
-            )
-        job_ids.append(job_id)
-
-    ctx.state_service.transition(project_id, "recognizing", actor_user_id=user.id)
-
-    return _json_response({
-        "project_id": project_id,
-        "job_ids": job_ids,
-        "job_count": len(job_ids),
-    })
+        student_ids = [sid for sid in [request.form.get("student_id", "").strip()] if sid]
+    job_ids = ctx.project_command_service.analyze_students(
+        project_id=project_id, actor_user_id=user.id, student_ids=student_ids,
+        answer_sheet_files=_read_uploads("answer_sheet_files"),
+        assessment_time=request.form.get("assessment_time") or None,
+        vision_profile=request.form.get("vision_profile", ""), text_profile=request.form.get("text_profile", ""),
+    )
+    return _json_response({"project_id": project_id, "job_ids": job_ids, "job_count": len(job_ids)})
 
 
 @bp.post("/api/v1/paper-projects/<project_id>/approve-questions")
@@ -656,72 +556,30 @@ def approve_project_questions(project_id: str):
 
 @bp.post("/api/v1/paper-projects/<project_id>/analyze-answer-sheet")
 def analyze_single_answer_sheet(project_id: str):
-    """Upload a student's answer sheet and trigger answer recognition + scoring."""
     ctx = _get_ctx()
     user, _ = _require_user("teacher", "admin")
-    project = ctx.paper_service.get_project(project_id)
-    if project is None:
-        raise ApiError(status_code=404, message="project not found")
-    if project.status not in {"ready", "review_scores", "review_recognition"}:
-        raise ApiError(status_code=400, message=f"project status is {project.status}, expected ready or review_recognition")
-
     student_id = request.form.get("student_id", "").strip()
-    if not student_id:
-        raise ApiError(status_code=400, message="student_id required")
-    try:
-        ctx.student_service.require_student(student_id=student_id, actor_user_id=user.id)
-    except LookupError as exc:
-        raise ApiError(status_code=400, message=str(exc)) from exc
-    except ValueError as exc:
-        raise ApiError(status_code=400, message=str(exc)) from exc
-    answer_sheets = _read_uploads("answer_sheet_files")
-    if not answer_sheets:
-        raise ApiError(status_code=400, message="answer_sheet_files required")
-
-    vision_profile = str(request.form.get("vision_profile", "") or "")
-    text_profile = str(request.form.get("text_profile", "") or "")
-
-    # Build answer sheet data URLs
-    answer_sheet_data: list[dict[str, str]] = []
-    for file_name, content, content_type in answer_sheets:
-        from backend.application.paper_service import _encode_data_url, _mime_guess
-        mime = _mime_guess(file_name, content_type)
-        answer_sheet_data.append({
-            "name": file_name,
-            "data_url": _encode_data_url(content=content, mime=mime),
-        })
-
-    # Build payload for answer-only analysis (includes _paper_questions, _skip_extraction)
-    payload = ctx.paper_service.build_student_payload_override(
-        project_id, student_id, answer_sheet_data,
-        vision_profile=vision_profile, text_profile=text_profile,
+    job_ids = ctx.project_command_service.analyze_students(
+        project_id=project_id, actor_user_id=user.id, student_ids=[student_id] if student_id else [],
+        answer_sheet_files=_read_uploads("answer_sheet_files"),
+        assessment_time=request.form.get("assessment_time") or None,
+        vision_profile=request.form.get("vision_profile", ""), text_profile=request.form.get("text_profile", ""),
     )
-    # Mark as recognition stage so job worker transitions to review_recognition
-    payload["_stage_type"] = "recognize"
+    return _json_response({"project_id": project_id, "job_id": job_ids[0], "student_id": student_id, "status": "recognizing"})
 
-    # Create job with complete payload in one shot (avoids worker race condition)
-    from backend.infrastructure.security import make_job_id
-    job_id = make_job_id()
-    ctx.paper_repo.create_paper_analysis_job(
-        job_id=job_id,
-        student_id=student_id,
-        payload=payload,
-        created_by=user.id,
-        paper_project_id=project_id,
-    )
-    # Save uploaded files
-    for index, (file_name, content, content_type) in enumerate(answer_sheets, start=1):
-        saved = ctx.storage.save_job_file(
-            job_id=job_id, category="answer_sheet_files",
-            original_name=file_name, content=content, content_type=content_type, index=index,
-        )
-        ctx.analysis_service.repo.add_job_file(
-            job_id=job_id, category=saved.category, file_name=saved.file_name,
-            local_path=saved.local_path, content_type=saved.content_type, size_bytes=saved.size_bytes,
-        )
-    ctx.state_service.transition(project_id, "recognizing", actor_user_id=user.id)
 
-    return _json_response({"job_id": job_id, "project_id": project_id, "student_id": student_id, "status": "recognizing"})
+def _score_approval_options() -> dict:
+    body = request.get_json(silent=True)
+    if body is None:
+        body = {}
+    if not isinstance(body, dict):
+        raise ApiError(status_code=400, message="request body must be an object")
+    digest, overrides = body.get("expected_result_hash"), body.get("score_overrides")
+    if digest is not None and (not isinstance(digest, str) or not digest):
+        raise ApiError(status_code=400, message="expected_result_hash must be a non-empty string")
+    if overrides is not None and not isinstance(overrides, list):
+        raise ApiError(status_code=400, message="score_overrides must be an array")
+    return {"expected_result_hash": digest, "score_overrides": overrides}
 
 
 @bp.post("/api/v1/paper-projects/<project_id>/approve-scores")
@@ -735,10 +593,10 @@ def approve_project_scores(project_id: str):
     if project.status != "review_scores":
         raise ApiError(status_code=400, message=f"project status is {project.status}, expected review_scores")
 
-    # The score review data is already saved; mark as completed
+    options = _score_approval_options()
     score_data = ctx.paper_service.get_score_review_data(project_id)
     ctx.paper_service.approve_scores_and_finalize(
-        project_id=project_id, report_data=score_data, actor_user_id=user.id,
+        project_id=project_id, report_data=score_data, actor_user_id=user.id, **options,
     )
     return _json_response({"project_id": project_id, "status": "completed"})
 
@@ -777,7 +635,9 @@ def get_project_student_run_score_review(project_id: str, job_id: str):
     result = ctx.analysis_service.repo.get_job_result(job_id)
     if not isinstance(result, dict):
         raise ApiError(status_code=404, message="score review not ready")
+    from backend.domain.learning_evidence import canonical_payload_hash
     data = ctx.paper_service.enrich_project_report(project_id=project_id, report=result)
+    data["result_hash"] = canonical_payload_hash(result)
     return _json_response(data)
 
 
@@ -802,6 +662,7 @@ def approve_project_student_run_scores(project_id: str, job_id: str):
             project_id=project_id,
             student_id=str(run.get("student_id") or ""),
             actor_user_id=user.id,
+            **_score_approval_options(),
         )
     except LookupError as exc:
         raise ApiError(status_code=404, message=str(exc)) from exc
@@ -831,9 +692,6 @@ def list_project_files(project_id: str):
     """List project files with info for rendering in frontend."""
     ctx = _get_ctx()
     _require_user("teacher", "admin")
-    project = ctx.paper_service.get_project(project_id)
-    if project is None:
-        raise ApiError(status_code=404, message="project not found")
     files = ctx.paper_repo.list_project_files(project_id)
     items = []
     for f in files:
@@ -885,160 +743,30 @@ def serve_project_file(project_id: str, file_id: int):
 
 @bp.get("/api/v1/paper-projects/<project_id>/review")
 def get_project_review(project_id: str):
-    """Return questions with reference answers and page image references for frontend review."""
     ctx = _get_ctx()
     _require_user("teacher", "admin")
-    project = ctx.paper_service.get_project(project_id)
-    if project is None:
-        raise ApiError(status_code=404, message="project not found")
-
-    artifact_dir = ctx.paper_repo.get_mineru_artifact_dir(project_id)
-    if artifact_dir:
-        questions_raw = _read_mineru_artifact_questions(artifact_dir)
-        payload = _build_mineru_review_payload(ctx, project_id, questions_raw)
-        _enrich_questions_with_skill_display(payload.get("questions", []))
-        return _json_response(payload)
-
-    questions = ctx.paper_repo.get_questions(project_id)
-    ref_answers = ctx.paper_repo.get_reference_answers(project_id)
-    files = ctx.paper_repo.list_project_files(project_id)
-
-    # Build answer lookup by question_id
-    answer_key_source = str(getattr(project, "answer_key_source", "") or "")
-    answer_by_qid: dict[str, dict] = {}
-    for a in ref_answers:
-        qid = str(a.get("question_id") or "")
-        if qid:
-            answer_by_qid[qid] = {
-                "answer_text": a.get("answer_text", ""),
-                "analysis": a.get("analysis", ""),
-                "final_answer": a.get("final_answer"),
-                "steps": a.get("steps", []),
-                "source": a.get("source", ""),
-            }
-
-    # Build file lookup by category
-    paper_page_files = [f for f in files if str(f.get("category") or "") == "paper_files"]
-    key_page_files = [f for f in files if str(f.get("category") or "") == "answer_key_files"]
-
-    # Map questions to their page image, enrich content with options from raw data
-    questions_out = []
-    for q in questions:
-        qid = str(q.get("question_id") or "")
-        page_idx = q.get("page_index")
-        if not isinstance(page_idx, int):
-            page_idx = 0
-        paper_file = paper_page_files[page_idx] if page_idx < len(paper_page_files) else None
-
-        # Build full content: merge main content with sub-question texts (which contain options)
-        content = str(q.get("content") or "")
-        raw_raw = q.get("raw_json")
-        if isinstance(raw_raw, str):
-            try:
-                raw = json.loads(raw_raw)
-            except (json.JSONDecodeError, TypeError):
-                raw = {}
-        elif isinstance(raw_raw, dict):
-            raw = raw_raw
-        else:
-            raw = {}
-
-        # Use problem_text_full if it has more detail than content
-        full_text = raw.get("problem_text_full") or raw.get("problem_text") or ""
-        if len(full_text) > len(content):
-            content = full_text
-
-        # Append sub-question texts (options for choice questions)
-        sub_questions = raw.get("sub_questions") or q.get("sub_questions") or []
-        if sub_questions and isinstance(sub_questions, list):
-            for sub in sub_questions:
-                sub_text = (sub.get("sub_text") or sub.get("content") or "").strip()
-                if sub_text and sub_text not in content:
-                    content += "\n" + sub_text
-
-        # Append options for choice/fill-in questions (mineru pipeline outputs options as a dict)
-        options = raw.get("options") or q.get("options")
-        if isinstance(options, dict) and options:
-            for key in sorted(str(k) for k in options.keys()):
-                opt_text = str(options[key]).strip()
-                line = f"{key}. {opt_text}"
-                if opt_text and line not in content:
-                    content += "\n" + line
-
-        reference_answer = answer_by_qid.get(qid)
-        reference_answer_status, reference_answer_warning = _reference_answer_review_state(
-            answer=reference_answer,
-            answer_key_source=answer_key_source,
-        )
-        questions_out.append({
-            "question_id": qid,
-            "question_no": q.get("question_no", ""),
-            "question_type": q.get("question_type", "unknown"),
-            "content": content,
-            "max_score": q.get("max_score"),
-            "page_index": page_idx,
-            "skill_tags": q.get("skill_tags", []),
-            "reference_answer": reference_answer,
-            "reference_answer_status": reference_answer_status,
-            "reference_answer_warning": reference_answer_warning,
-            "paper_page_file_id": paper_file.get("id") if paper_file else None,
-        })
-
-    # Attach question images to review output
-    question_images = ctx.paper_repo.get_question_images(project_id)
-    images_by_qid: dict[str, list[dict]] = {}
-    for img in question_images:
-        qid = str(img.get("question_id") or "")
-        images_by_qid.setdefault(qid, []).append(dict(img))
-    images_by_qid = {
-        qid: _dedupe_review_images(ctx, images)
-        for qid, images in images_by_qid.items()
-    }
-    for q in questions_out:
-        q["images"] = images_by_qid.get(q["question_id"], [])
-
-    _enrich_questions_with_skill_display(questions_out)
-
-    return _json_response({
-        "project_id": project_id,
-        "question_count": len(questions),
-        "reference_answer_count": len(ref_answers),
-        "questions": questions_out,
-        "files": {
-            "paper_pages": [
-                {"id": f.get("id"), "file_name": f.get("file_name"), "page_index": idx}
-                for idx, f in enumerate(paper_page_files)
-            ],
-            "answer_key_pages": [
-                {"id": f.get("id"), "file_name": f.get("file_name"), "page_index": idx}
-                for idx, f in enumerate(key_page_files)
-            ],
-        },
-    })
+    try:
+        payload = ctx.paper_service.get_review(project_id)
+    except MinerUArtifactNotFound as exc:
+        raise ApiError(status_code=404, message=str(exc)) from exc
+    except MinerUArtifactError as exc:
+        raise ApiError(status_code=500, message=str(exc)) from exc
+    _enrich_questions_with_skill_display(payload.get("questions", []))
+    return _json_response(payload)
 
 
-# ---- MinerU review (reads clean artifacts from disk, bypasses DB) ----
+# ---- MinerU review compatibility endpoint ----
 
 @bp.get("/api/v1/paper-projects/<project_id>/mineru-review")
 def get_mineru_review(project_id: str):
-    """Return mineru-extracted questions directly from disk artifacts.
-
-    Avoids DB encoding issues by reading questions.json produced by the
-    mineru pipeline in UTF-8 directly from the filesystem.  Images still
-    come from paper_project_files (which only stores IDs/paths).
-    """
     ctx = _get_ctx()
     _require_user("teacher", "admin")
-    project = ctx.paper_service.get_project(project_id)
-    if project is None:
-        raise ApiError(status_code=404, message="project not found")
-
-    artifact_dir = ctx.paper_repo.get_mineru_artifact_dir(project_id)
-    if not artifact_dir:
-        raise ApiError(status_code=404, message="no mineru artifacts found for this project")
-
-    questions_raw = _read_mineru_artifact_questions(artifact_dir)
-    payload = _build_mineru_review_payload(ctx, project_id, questions_raw)
+    try:
+        payload = ctx.paper_service.get_review(project_id)
+    except MinerUArtifactNotFound as exc:
+        raise ApiError(status_code=404, message=str(exc)) from exc
+    except MinerUArtifactError as exc:
+        raise ApiError(status_code=500, message=str(exc)) from exc
     _enrich_questions_with_skill_display(payload.get("questions", []))
     return _json_response(payload)
 
@@ -1046,82 +774,36 @@ def get_mineru_review(project_id: str):
 # ---- Stage workflow endpoints (分步验证) ----
 
 def _start_reference_answer_job(
-    ctx: Any,
-    *,
-    project_id: str,
-    actor_user_id: int,
-    vision_profile: str = "",
-    text_profile: str = "",
+    ctx: Any, *, project_id: str, actor_user_id: int,
+    vision_profile: str = "", text_profile: str = "", answer_key_files: list | None = None,
 ) -> str:
-    payload = ctx.paper_service.build_payload_for_answer_generation(
-        project_id,
-        vision_profile=vision_profile,
-        text_profile=text_profile,
+    return ctx.project_command_service.generate_answers(
+        project_id=project_id, actor_user_id=actor_user_id, vision_profile=vision_profile,
+        text_profile=text_profile, answer_key_files=answer_key_files,
     )
-
-    from backend.infrastructure.security import make_job_id
-    job_id = make_job_id()
-    ctx.paper_repo.create_paper_analysis_job(
-        job_id=job_id,
-        student_id=str(payload["student_id"]),
-        payload=payload,
-        created_by=actor_user_id,
-        paper_project_id=project_id,
-    )
-    ctx.state_service.transition(project_id, "generating_answers", actor_user_id=actor_user_id)
-    return str(job_id)
 
 
 @bp.post("/api/v1/paper-projects/<project_id>/stage/upload-answer-key")
 def stage_upload_answer_key(project_id: str):
-    """Upload answer key files and start reference-answer extraction for user review."""
     ctx = _get_ctx()
     user, _ = _require_user("teacher", "admin")
-    project = ctx.paper_service.get_project(project_id)
-    if project is None:
-        raise ApiError(status_code=404, message="project not found")
-    if project.status not in {"ready", "review_answers"}:
-        raise ApiError(status_code=400, message=f"project status is {project.status}, expected ready or review_answers")
-
-    answer_key_files = _read_uploads("answer_key_files")
-    if not answer_key_files:
+    files = _read_uploads("answer_key_files")
+    if not files:
         raise ApiError(status_code=400, message="answer_key_files required")
-    ctx.paper_service.upload_project_files(
-        project_id=project_id,
-        upload_groups={"answer_key_files": answer_key_files},
-    )
-
-    vision_profile = str(request.args.get("vision_profile", "") or "")
-    text_profile = str(request.args.get("text_profile", "") or "")
     job_id = _start_reference_answer_job(
-        ctx,
-        project_id=project_id,
-        actor_user_id=user.id,
-        vision_profile=vision_profile,
-        text_profile=text_profile,
+        ctx, project_id=project_id, actor_user_id=user.id, answer_key_files=files,
+        vision_profile=request.args.get("vision_profile", ""), text_profile=request.args.get("text_profile", ""),
     )
     return _json_response({"job_id": job_id, "project_id": project_id, "status": "generating_answers"})
 
 
 @bp.post("/api/v1/paper-projects/<project_id>/stage/generate-answers")
 def stage_generate_answers(project_id: str):
-    """Stage: generate reference answers from approved questions for user review."""
     ctx = _get_ctx()
     user, _ = _require_user("teacher", "admin")
-    project = ctx.paper_service.get_project(project_id)
-    if project is None:
-        raise ApiError(status_code=404, message="project not found")
-    if project.status not in {"ready", "review_answers"}:
-        raise ApiError(status_code=400, message=f"project status is {project.status}, expected ready or review_answers")
-
-    vision_profile = str(request.args.get("vision_profile", "") or "")
-    text_profile = str(request.args.get("text_profile", "") or "")
     job_id = _start_reference_answer_job(
-        ctx,
-        project_id=project_id,
-        actor_user_id=user.id,
-        vision_profile=vision_profile,
-        text_profile=text_profile,
+        ctx, project_id=project_id, actor_user_id=user.id,
+        vision_profile=request.args.get("vision_profile", ""), text_profile=request.args.get("text_profile", ""),
     )
     return _json_response({"job_id": job_id, "project_id": project_id, "status": "generating_answers"})
 
@@ -1137,7 +819,14 @@ def stage_approve_answers(project_id: str):
     if project.status != "review_answers":
         raise ApiError(status_code=400, message=f"project status is {project.status}, expected review_answers")
 
-    ctx.paper_service.approve_reference_answers(project_id=project_id, actor_user_id=user.id)
+    body = request.get_json(silent=True) or {}
+    if not isinstance(body, dict):
+        raise ApiError(status_code=400, message="request body must be an object")
+    expected_hash = body.get("expected_manifest_hash")
+    if expected_hash is not None and (not isinstance(expected_hash, str) or not expected_hash):
+        raise ApiError(status_code=400, message="expected_manifest_hash must be a non-empty string")
+    ctx.paper_service.approve_reference_answers(project_id=project_id, actor_user_id=user.id,
+                                               expected_manifest_hash=expected_hash)
     return _json_response({"project_id": project_id, "status": "ready"})
 
 
@@ -1159,118 +848,21 @@ def stage_approve_recognition(project_id: str):
 
 # ---- Exam Generation endpoints ----
 
-def _run_generation_in_background(
-    project_id: str,
-    *,
-    paper_repo: Any,
-    storage: Any,
-    state_service: Any,
-    host_url: str = "",
-) -> None:
-    import logging
-    import sys
-
-    # Ensure exam_generation loggers are visible in the background thread
-    for name in ("exam_generation", "exam_generator"):
-        logger = logging.getLogger(name)
-        logger.setLevel(logging.INFO)
-        if not logger.handlers:
-            h = logging.StreamHandler(sys.stdout)
-            h.setLevel(logging.INFO)
-            h.setFormatter(logging.Formatter(
-                "[%(asctime)s] %(name)s %(levelname)s %(message)s",
-                datefmt="%H:%M:%S",
-            ))
-            logger.addHandler(h)
-
-    _log = logging.getLogger(__name__)
-
-    _log.info("[exam_gen] Background thread started for project=%s", project_id)
-    print(f"[exam_gen] Background generation started for project={project_id}")
-    try:
-        from backend.application.exam_generation_service import ExamGenerationService
-
-        service = ExamGenerationService(
-            paper_repo=paper_repo,
-            storage=storage,
-        )
-        result_path = service.run_generation(project_id=project_id, host_url=host_url)
-        if result_path:
-            paper_repo.update_project_data(project_id, generated_paper_path=result_path)
-            pdf_path = os.path.splitext(result_path)[0] + ".pdf"
-            if os.path.exists(pdf_path):
-                paper_repo.update_project_data(project_id, generated_paper_pdf_path=pdf_path)
-            try:
-                state_service.transition(project_id, "paper_ready", actor_user_id=None)
-            except InvalidProjectTransition:
-                pass
-            _log.info("[exam_gen] Success for project=%s, result=%s", project_id, result_path)
-            print(f"[exam_gen] SUCCESS: project={project_id}, result={result_path}")
-        else:
-            raise RuntimeError("generation returned no output")
-    except Exception as exc:
-        _log.error("[exam_gen] Failed for project=%s: %s", project_id, exc, exc_info=True)
-        print(f"[exam_gen] FAILED: project={project_id}, error={exc}")
-        try:
-            paper_repo.update_project_data(project_id,
-                generated_paper_error=str(exc))
-            try:
-                state_service.transition(project_id, "error", actor_user_id=None)
-            except InvalidProjectTransition:
-                pass
-        except Exception:
-            pass
 
 
 @bp.post("/api/v1/paper-projects/<project_id>/generate-similar-paper")
 def generate_similar_paper(project_id: str):
     ctx = _get_ctx()
     user, _ = _require_user("teacher", "admin")
-    project = ctx.paper_service.get_project(project_id)
-    if project is None:
-        raise ApiError(status_code=404, message="project not found")
-    if project.status not in {"ready", "completed", "paper_ready", "generating_paper", "error"}:
-        raise ApiError(status_code=400,
-                       message=f"project status is {project.status}, expected ready, completed, paper_ready, or error")
-
-    questions = ctx.paper_repo.get_questions(project_id)
-    if not questions:
-        raise ApiError(status_code=400, message="no questions found in project")
-
-    try:
-        ctx.state_service.transition(project_id, "generating_paper", actor_user_id=user.id)
-    except InvalidProjectTransition:
-        pass
-
-    host_url = request.host_url
-    thread = threading.Thread(
-        target=_run_generation_in_background,
-        args=(project_id,),
-        kwargs={
-            "paper_repo": ctx.paper_repo,
-            "storage": ctx.storage,
-            "state_service": ctx.state_service,
-            "host_url": host_url,
-        },
-        name=f"exam-gen-{project_id}",
-        daemon=True,
-    )
-    thread.start()
-
-    return _json_response({"project_id": project_id, "status": "generating_paper"})
+    job = ctx.paper_generation_service.submit(project_id=project_id, actor_user_id=user.id, host_url=request.host_url)
+    return _json_response({"project_id": project_id, "job_id": job["job_id"], "status": "generating_paper"})
 
 
 @bp.post("/api/v1/paper-projects/<project_id>/reset-to-ready")
 def reset_project_to_ready(project_id: str):
     ctx = _get_ctx()
     user, _ = _require_user("teacher", "admin")
-    project = ctx.paper_service.get_project(project_id)
-    if project is None:
-        raise ApiError(status_code=404, message="project not found")
-    try:
-        ctx.state_service.transition(project_id, "ready", actor_user_id=user.id)
-    except InvalidProjectTransition as exc:
-        raise ApiError(status_code=400, message=str(exc))
+    ctx.project_command_service.reset_to_ready(project_id=project_id, actor_user_id=user.id)
     return _json_response({"project_id": project_id, "status": "ready"})
 
 
@@ -1278,25 +870,10 @@ def reset_project_to_ready(project_id: str):
 def get_generated_paper(project_id: str):
     ctx = _get_ctx()
     _require_user("teacher", "admin")
-    project = ctx.paper_service.get_project(project_id)
-    if project is None:
-        raise ApiError(status_code=404, message="project not found")
-
-    extra = ctx.paper_repo.get_project_extra(project_id) or {}
-    md_path = extra.get("generated_paper_path", "")
-    error_msg = extra.get("generated_paper_error", "")
-
-    if error_msg:
-        raise ApiError(status_code=500, message=error_msg, code="GENERATION_ERROR")
-    if not md_path or not Path(md_path).is_file():
-        raise ApiError(status_code=404, message="generated paper not found, may still be generating")
-
-    with open(md_path, "r", encoding="utf-8") as f:
-        content = f.read()
-
-    return Response(content, mimetype="text/markdown; charset=utf-8", headers={
+    path = _generated_markdown_path(ctx, project_id)
+    return Response(ctx.storage.read_bytes(str(path)), mimetype="text/markdown; charset=utf-8", headers={
         "Content-Disposition": 'attachment; filename="generated_exam.md"',
-        "Cache-Control": "private, max-age=3600",
+        "Cache-Control": "no-store",
     })
 
 
@@ -1304,32 +881,44 @@ def get_generated_paper(project_id: str):
 def get_generated_paper_content(project_id: str):
     ctx = _get_ctx()
     _require_user("teacher", "admin")
+    path = _generated_markdown_path(ctx, project_id)
+    return _json_response({"content": ctx.storage.read_bytes(str(path)).decode("utf-8")})
+
+
+def _generated_markdown_path(ctx: Any, project_id: str) -> Path:
     extra = ctx.paper_repo.get_project_extra(project_id) or {}
-    md_path = extra.get("generated_paper_path", "")
-    error_msg = extra.get("generated_paper_error", "")
-
-    if error_msg:
-        raise ApiError(status_code=500, message=error_msg, code="GENERATION_ERROR")
-    if not md_path or not Path(md_path).is_file():
-        raise ApiError(status_code=404, message="generated paper not found, may still be generating")
-
-    with open(md_path, "r", encoding="utf-8") as f:
-        content = f.read()
-
-    return _json_response({"content": content})
+    if extra.get("generated_paper_error"):
+        raise ApiError(status_code=500, message="paper generation failed", code="GENERATION_ERROR")
+    try:
+        path = resolve_generated_path(storage_root=ctx.storage.root, project_id=project_id,
+                                      path=str(extra.get("generated_paper_path") or ""))
+        if not path.is_file():
+            raise FileNotFoundError()
+        return path
+    except FileNotFoundError as exc:
+        raise ApiError(status_code=404, message="generated paper not found, may still be generating") from exc
 
 
-def _ensure_generated_pdf_current(project_id: str, paper_repo: Any, extra: dict[str, Any]) -> Path:
+def _ensure_generated_pdf_current(project_id: str, paper_repo: Any, extra: dict[str, Any], *, storage_root: Path) -> Path:
     md_path_raw = str(extra.get("generated_paper_path") or "")
     if not md_path_raw:
         raise ApiError(status_code=404, message="generated paper not found, may still be generating")
 
-    md_path = Path(md_path_raw)
+    try:
+        md_path = resolve_generated_path(storage_root=storage_root, project_id=project_id, path=md_path_raw)
+    except FileNotFoundError as exc:
+        raise ApiError(status_code=404, message="generated paper not found") from exc
     if not md_path.is_file():
         raise ApiError(status_code=404, message="generated paper not found, may still be generating")
 
     pdf_path_raw = str(extra.get("generated_paper_pdf_path") or "")
-    pdf_path = Path(pdf_path_raw) if pdf_path_raw else md_path.with_suffix(".pdf")
+    try:
+        pdf_path = resolve_generated_path(storage_root=storage_root, project_id=project_id,
+                                          path=pdf_path_raw or str(md_path.with_suffix(".pdf")))
+    except FileNotFoundError as exc:
+        raise ApiError(status_code=404, message="generated PDF not found") from exc
+    if pdf_path != md_path.with_suffix(".pdf"):
+        raise ApiError(status_code=404, message="generated PDF does not match current paper")
     html_path = pdf_path.with_suffix(".html")
     needs_refresh = (
         not pdf_path.is_file()
@@ -1340,23 +929,43 @@ def _ensure_generated_pdf_current(project_id: str, paper_repo: Any, extra: dict[
     if not needs_refresh:
         return pdf_path
 
+    temporary_pdf: Path | None = None
     try:
+        from tempfile import NamedTemporaryFile
         from backend.application.exam_generation_service import _ensure_in_syspath
 
         _ensure_in_syspath()
         from exam_generator.pdf_export import render_markdown_to_pdf
 
         markdown = md_path.read_text(encoding="utf-8")
-        render_markdown_to_pdf(markdown, pdf_path)
-        paper_repo.update_project_data(project_id, generated_paper_pdf_path=str(pdf_path))
-    except ApiError:
+        # Keep relative images working while each renderer owns its PDF and HTML.
+        # Readers only see a complete PDF after the atomic replacement.
+        with NamedTemporaryFile(prefix=".generated-pdf-", suffix=".pdf", dir=md_path.parent, delete=False) as handle:
+            temporary_pdf = Path(handle.name)
+        render_markdown_to_pdf(markdown, temporary_pdf)
+        if not temporary_pdf.is_file() or temporary_pdf.stat().st_size == 0:
+            raise RuntimeError("renderer returned no PDF output")
+        temporary_html = temporary_pdf.with_suffix(".html")
+        if temporary_html.is_file():
+            temporary_html.replace(html_path)
+        temporary_pdf.replace(pdf_path)
+        if not paper_repo.publish_generated_pdf_if_current(project_id, markdown_path=md_path_raw, pdf_path=str(pdf_path)):
+            raise ProjectConflict("generated paper changed while refreshing PDF; retry download")
+    except (ApiError, ProjectConflict):
         raise
     except Exception as exc:
         raise ApiError(
             status_code=500,
-            message=f"generated PDF refresh failed: {exc}",
+            message="generated PDF refresh failed",
             code="PDF_RENDER_ERROR",
         ) from exc
+    finally:
+        if temporary_pdf is not None:
+            from contextlib import suppress
+
+            for temporary_path in (temporary_pdf, temporary_pdf.with_suffix(".html")):
+                with suppress(OSError):
+                    temporary_path.unlink(missing_ok=True)
 
     if not pdf_path.is_file():
         raise ApiError(status_code=404, message="generated PDF not found, may still be generating")
@@ -1372,10 +981,9 @@ def get_generated_paper_pdf(project_id: str):
 
     if error_msg:
         raise ApiError(status_code=500, message=error_msg, code="GENERATION_ERROR")
-    pdf_path = _ensure_generated_pdf_current(project_id, ctx.paper_repo, extra)
+    pdf_path = _ensure_generated_pdf_current(project_id, ctx.paper_repo, extra, storage_root=ctx.storage.root)
 
-    with open(pdf_path, "rb") as f:
-        content = f.read()
+    content = ctx.storage.read_bytes(str(pdf_path))
 
     return Response(content, mimetype="application/pdf", headers={
         "Content-Disposition": 'attachment; filename="generated_exam.pdf"',

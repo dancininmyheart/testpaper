@@ -75,7 +75,7 @@ export default function QuestionReview() {
     enabled: !!id,
   });
 
-  // Try mineru artifacts first (clean UTF-8 JSON from disk), fallback to legacy DB
+  // Both review endpoints use the approved database data; retain the fallback for older servers.
   const { data: mineruReview, isLoading: mineruLoading, isError: mineruError } = useQuery({
     queryKey: ["mineru-review", id],
     queryFn: () => getMineruReview(id!),
@@ -95,7 +95,11 @@ export default function QuestionReview() {
 
   const approveMut = useMutation({
     mutationFn: (questions?: unknown[]) => approveQuestions(id!, questions),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["project", id] }),
+    onSuccess: () => Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["project", id] }),
+      queryClient.invalidateQueries({ queryKey: ["mineru-review", id] }),
+      queryClient.invalidateQueries({ queryKey: ["review", id] }),
+    ]),
   });
 
   const fetchedQuestions = (review?.questions || []) as Array<Record<string, unknown>>;

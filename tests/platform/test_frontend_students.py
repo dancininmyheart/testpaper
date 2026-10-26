@@ -30,11 +30,15 @@ def test_student_pages_include_add_edit_history_and_report_links():
     list_source = Path("frontend/src/pages/StudentListPage.tsx").read_text(encoding="utf-8")
     detail_source = Path("frontend/src/pages/StudentDetailPage.tsx").read_text(encoding="utf-8")
     report_source = Path("frontend/src/pages/StudentProjectReportPage.tsx").read_text(encoding="utf-8")
+    students_hooks = Path("frontend/src/hooks/useStudents.ts").read_text(encoding="utf-8")
 
-    assert "createStudent" in list_source
-    assert "updateStudent" in list_source
+    # create/update now live in the hooks layer; the page consumes the hook.
+    assert "useStudents" in list_source
+    assert "useCreateStudent" in list_source
+    assert "createStudent" in students_hooks
+    assert "updateStudent" in list_source or "updateStudent" in students_hooks
     assert "历史分析报告" in list_source
-    assert "listStudentProjects" in detail_source
+    assert "useStudentProjects" in detail_source
     assert "project_id" in detail_source
     assert "getStudentProjectReport" in report_source
     assert "ReportView" in report_source

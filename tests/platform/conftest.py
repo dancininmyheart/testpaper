@@ -69,3 +69,28 @@ def mock_auth_user(client):
         "username": user.username,
         "token": token,
     }
+
+
+@pytest.fixture
+def app_context(client):
+    """提供应用上下文（包含所有服务）。"""
+    return client.application.config["ctx"]
+
+
+@pytest.fixture
+def auth_headers(client, app_context):
+    """提供认证 header（默认用户 token）。"""
+    # 创建默认用户并登录
+    username = "test@example.com"
+    password = "testpass123"
+
+    app_context.auth_service.ensure_default_user(
+        username=username,
+        password=password,
+        role="teacher"
+    )
+    token, _, _ = app_context.auth_service.login(
+        username=username,
+        password=password
+    )
+    return {"Authorization": f"Bearer {token}"}

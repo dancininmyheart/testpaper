@@ -161,7 +161,7 @@ export default function ReportView({ report, project, studentId, mode = "student
       <Section title="学情画像" icon={<TrendingUp className="w-4.5 h-4.5" />}>
         <div className="space-y-6">
           <div>
-            <div className="text-xs font-bold text-slate-500 mb-3 tracking-wider">掌握度较弱知识点</div>
+            <div className="text-xs font-bold text-slate-500 mb-3 tracking-wider">知识点表现与画像估计</div>
             {weakMastery.length > 0 ? (
               <div className="space-y-3">
                 {weakMastery.map((item) => (
@@ -170,12 +170,17 @@ export default function ReportView({ report, project, studentId, mode = "student
                       <span className="font-semibold text-slate-700 break-words">{item.skill}</span>
                       <span className="text-primary font-bold font-mono">{item.label}</span>
                     </div>
-                    <div className="h-2 rounded-full bg-slate-100 overflow-hidden shadow-inner">
+                    <div className="text-[11px] text-slate-500">
+                      {item.valueKind === "observed_score" ? "审核得分指数" : item.valueKind === "profile_estimate" ? "画像估计（不计入实测强弱项）" : "历史画像（来源未标记）"}
+                      {item.assessmentCount != null && <span> · {item.assessmentCount} 次考试</span>}
+                      {item.questionCount != null && <span> · {item.questionCount} 题</span>}
+                    </div>
+                    {item.value != null && <div className="h-2 rounded-full bg-slate-100 overflow-hidden shadow-inner">
                       <div
                         className="h-full rounded-full bg-gradient-to-r from-primary to-indigo-500"
-                        style={{ width: item.value == null ? "0%" : `${Math.min(100, Math.max(0, item.value <= 1 ? item.value * 100 : item.value))}%` }}
+                        style={{ width: `${Math.min(100, Math.max(0, item.value <= 1 ? item.value * 100 : item.value))}%` }}
                       />
-                    </div>
+                    </div>}
                   </div>
                 ))}
               </div>
@@ -217,14 +222,20 @@ export default function ReportView({ report, project, studentId, mode = "student
                 </div>
                 
                 <div className="mt-4 pt-2 border-t border-slate-100/50">
+                  <div className="mb-2 text-[11px] text-slate-500">
+                    {item.valueKind === "observed_score" ? "审核得分指数" : item.valueKind === "profile_estimate" ? "画像估计" : "历史画像（来源未标记）"}
+                    {item.assessmentCount != null && <span> · {item.assessmentCount} 次考试</span>}
+                    {item.questionCount != null && <span> · {item.questionCount} 题</span>}
+                    {item.valueKind !== "legacy_unknown" && <span> · {item.uncertainty == null ? "不确定性未校准" : `估计不确定性 ${item.uncertainty}`}</span>}
+                  </div>
                   <div className="flex items-center gap-3">
-                    <div className="h-2 flex-1 rounded-full bg-slate-100 overflow-hidden relative shadow-inner">
+                    {item.value != null && <div className="h-2 flex-1 rounded-full bg-slate-100 overflow-hidden relative shadow-inner">
                       <div
                         className="h-full rounded-full bg-gradient-to-r from-primary to-indigo-500"
-                        style={{ width: item.value == null ? "0%" : `${Math.min(100, Math.max(0, item.value * 100))}%` }}
+                        style={{ width: `${Math.min(100, Math.max(0, item.value * 100))}%` }}
                       />
-                    </div>
-                    <span className="w-10 text-right text-xs font-bold text-primary font-mono">{item.label}</span>
+                    </div>}
+                    <span className="text-right text-xs font-bold text-primary font-mono">{item.label}</span>
                   </div>
                   
                   {item.evidence.length > 0 && (
@@ -317,10 +328,11 @@ export default function ReportView({ report, project, studentId, mode = "student
         {normalized.questions.length > 0 ? (
           <div className="space-y-3">
             {normalized.questions.map((item) => {
-              const isCorrect = item.result === "正确" || item.result.includes("对") || item.result.toLowerCase() === "correct";
-              const isPartiallyCorrect = item.result === "部分正确" || item.result.includes("部分");
+              const isCorrect = item.result === "正确";
+              const isPartiallyCorrect = item.result === "部分正确";
+              const isWrong = item.result === "错误" || item.result === "需订正";
               return (
-                <details key={item.id} className="group rounded-xl border border-slate-200/80 bg-white hover:border-slate-300 transition-all overflow-hidden [&_summary::-webkit-details-marker]:hidden [&_summary]:list-none">
+                <details key={item.identity} className="group rounded-xl border border-slate-200/80 bg-white hover:border-slate-300 transition-all overflow-hidden [&_summary::-webkit-details-marker]:hidden [&_summary]:list-none">
                   <summary className="cursor-pointer p-4 select-none flex items-center justify-between gap-4 hover:bg-slate-50/50 transition-colors">
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center gap-2">
@@ -333,12 +345,21 @@ export default function ReportView({ report, project, studentId, mode = "student
                           <span className="inline-flex items-center gap-0.5 bg-amber-50 text-amber-700 text-[10px] font-bold px-2 py-0.5 rounded-full border border-amber-200/30">
                             <AlertCircle className="w-3 h-3" /> 部分正确
                           </span>
-                        ) : (
+                        ) : isWrong ? (
                           <span className="inline-flex items-center gap-0.5 bg-rose-50 text-rose-700 text-[10px] font-bold px-2 py-0.5 rounded-full border border-rose-200/30">
                             <XCircle className="w-3 h-3" /> 错误
                           </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-0.5 bg-slate-50 text-slate-600 text-[10px] font-bold px-2 py-0.5 rounded-full border border-slate-200">
+                            <Info className="w-3 h-3" /> {item.result}
+                          </span>
                         )}
                       </div>
+                      <div className="mt-1 text-[11px] text-slate-500">
+                        {item.gradingSource === "teacher" ? "人工裁决" : item.gradingSource === "automatic" ? "自动评分" : "历史评分（来源未标记）"}
+                        {item.referenceSource !== "legacy_unknown" && <span> · 参考答案：{({ uploaded: "上传", generated: "AI 生成", generated_fallback: "生成补全", missing: "缺失" } as Record<string, string>)[item.referenceSource] || "来源未确认"}</span>}
+                      </div>
+                      {item.conflicts.length > 0 && <p role="note" className="mt-2 text-xs text-amber-700">{item.conflicts.join("；")}</p>}
                       <div className="text-[11px] text-[var(--color-text-muted)] mt-1 truncate">
                         <MathText text={item.questionText} inline />
                       </div>

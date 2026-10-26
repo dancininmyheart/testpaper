@@ -121,25 +121,37 @@ def test_generate_answers_creates_job_with_complete_payload(monkeypatch, tmp_pat
             project_id=project_id,
             questions=[{"question_id": "Q1", "question_no": "1", "content": "reviewed question"}],
         )
-        paper_path = tmp_path / "paper.png"
-        paper_path.write_bytes(b"paper-image-bytes")
+        paper_saved = ctx.storage.save_job_file(
+            job_id=project_id,
+            category="paper_files",
+            original_name="paper.png",
+            content=b"paper-image-bytes",
+            content_type="image/png",
+            index=1,
+        )
         ctx.paper_repo.add_project_file(
             project_id=project_id,
-            category="paper_files",
-            file_name="paper.png",
-            local_path=str(paper_path),
-            content_type="image/png",
-            size_bytes=paper_path.stat().st_size,
+            category=paper_saved.category,
+            file_name=paper_saved.file_name,
+            local_path=paper_saved.local_path,
+            content_type=paper_saved.content_type,
+            size_bytes=paper_saved.size_bytes,
         )
-        diagram_path = tmp_path / "diagram.png"
-        diagram_path.write_bytes(b"diagram-image-bytes")
+        diagram_saved = ctx.storage.save_job_file(
+            job_id=project_id,
+            category="question_images",
+            original_name="diagram.png",
+            content=b"diagram-image-bytes",
+            content_type="image/png",
+            index=1,
+        )
         diagram_file_id = ctx.paper_repo.add_project_file(
             project_id=project_id,
-            category="question_images",
-            file_name="diagram.png",
-            local_path=str(diagram_path),
-            content_type="image/png",
-            size_bytes=diagram_path.stat().st_size,
+            category=diagram_saved.category,
+            file_name=diagram_saved.file_name,
+            local_path=diagram_saved.local_path,
+            content_type=diagram_saved.content_type,
+            size_bytes=diagram_saved.size_bytes,
         )
         ctx.paper_repo.save_question_image(
             project_id=project_id,

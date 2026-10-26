@@ -3,6 +3,7 @@ from __future__ import annotations
 import random
 import re
 from typing import Any, Dict, List, Optional
+from backend.domain.learning_evidence import graded_score
 
 from demo.data_utils import (
     _mapping_pattern_matches,
@@ -12,6 +13,25 @@ from demo.data_utils import (
 )
 from demo.prompts import _attach_question_metadata, _question_anchor_text
 from prompt_store import PROFILE_LITERACY_DIMENSIONS
+
+
+def _grounded_error_analysis(answer: Dict[str, Any]) -> Dict[str, Any]:
+    analysis = answer.get("error_analysis")
+    if not isinstance(analysis, dict) or analysis.get("error_type") not in {"concept", "calculation", "reading", "strategy"}:
+        return {}
+    validation = answer.get("diagnosis_validation")
+    if isinstance(validation, dict) and validation.get("validated") is False:
+        return {}
+    evidence = analysis.get("evidence") or analysis.get("step_evidence") or analysis.get("evidence_span")
+    if not isinstance(evidence, str) or not evidence.strip():
+        return {}
+    parts = [answer.get("student_answer_text"), answer.get("answer_text")]
+    for step in answer.get("steps") or []:
+        parts.append(step.get("content") or step.get("step") if isinstance(step, dict) else step)
+    text = " ".join(part for part in parts if isinstance(part, str))
+    if re.sub(r"\s+", "", evidence) not in re.sub(r"\s+", "", text):
+        return {}
+    return analysis
 
 
 def _normalize_profile_payload(student_id: str, profile_data: Dict[str, Any]) -> Dict[str, Any]:
@@ -38,9 +58,11 @@ def _normalize_profile_payload(student_id: str, profile_data: Dict[str, Any]) ->
         try:
             value_float = max(0.0, min(1.0, float(value)))
         except Exception:
-            value_float = 0.5
+            value_float = None
         level = raw.get("level") if isinstance(raw.get("level"), str) else ""
-        if level not in {"high", "medium", "low"}:
+        if value_float is None:
+            level = "unknown"
+        elif level not in {"high", "medium", "low"}:
             if value_float >= 0.75:
                 level = "high"
             elif value_float >= 0.45:
@@ -52,10 +74,6 @@ def _normalize_profile_payload(student_id: str, profile_data: Dict[str, Any]) ->
         reason = raw.get("reason") if isinstance(raw.get("reason"), str) else ""
         suggestion = raw.get("suggestion") if isinstance(raw.get("suggestion"), str) else ""
         confidence = raw.get("confidence")
-        try:
-            confidence_value = max(0.0, min(1.0, float(confidence)))
-        except Exception:
-            confidence_value = 0.5
         source_breakdown = raw.get("source_breakdown") if isinstance(raw.get("source_breakdown"), dict) else {}
         normalized_breakdown = {
             "skill_tag": int(source_breakdown.get("skill_tag", 0) or 0),
@@ -72,12 +90,17 @@ def _normalize_profile_payload(student_id: str, profile_data: Dict[str, Any]) ->
                 "literacy_id": literacy_id,
                 "name": item["name"],
                 "definition": item["definition"],
-                "value": round(value_float, 2),
+                "value": round(value_float, 2) if value_float is not None else None,
                 "level": level,
                 "evidence": evidence,
                 "reason": reason,
                 "suggestion": suggestion,
-                "confidence": round(confidence_value, 2),
+                "confidence": None,
+                "raw_model_confidence": raw.get("raw_model_confidence", confidence),
+                "uncertainty": None,
+                "uncertainty_reason": "not_calibrated",
+                "value_kind": "profile_estimate",
+                "question_count": raw.get("question_count", len(set(evidence))),
                 "source_breakdown": normalized_breakdown,
             }
         )
@@ -107,7 +130,7 @@ def _normalize_profile_payload(student_id: str, profile_data: Dict[str, Any]) ->
         if not symptom:
             symptom = "low score or unstable performance on related questions"
         if not cause:
-            cause = "weak fundamentals and unstable key-step execution"
+            cause = "insufficient evidence to identify the cause"
         if not steps:
             steps = [
                 "review incorrect answers and locate the loss points",
@@ -181,14 +204,13 @@ def _build_rule_based_literacy_profile(
         if not isinstance(qid, str) or not qid:
             continue
         answer = answer_by_qid.get(qid, {})
-        ratio: Optional[float] = None
-        if isinstance(answer, dict):
-            score = answer.get("score")
-            max_score = answer.get("max_score")
-            if isinstance(score, (int, float)) and isinstance(max_score, (int, float)) and float(max_score) > 0:
-                ratio = max(0.0, min(1.0, float(score) / float(max_score)))
-            elif isinstance(answer.get("is_correct"), bool):
-                ratio = 1.0 if answer.get("is_correct") else 0.0
+        try:
+            measurement = graded_score(answer)
+        except ValueError:
+            measurement = None
+        if measurement is None:
+            continue
+        ratio = measurement[2]
         status = answer.get("status") if isinstance(answer, dict) else None
         signal = _question_literacy_signal(status, ratio)
 
@@ -208,7 +230,7 @@ def _build_rule_based_literacy_profile(
                 literacy_reason_tokens[literacy_id].append(f"{qid} 的题型表现")
 
         skill_tags = question.get("skill_tags") if isinstance(question.get("skill_tags"), list) else []
-        for tag in skill_tags:
+        for tag in dict.fromkeys(tag for tag in skill_tags if isinstance(tag, str)):
             if not isinstance(tag, str) or not tag.strip():
                 continue
             for rule in skill_tag_rules:
@@ -232,7 +254,7 @@ def _build_rule_based_literacy_profile(
                     literacy_breakdown[literacy_id]["skill_tag"] += 1
                     literacy_reason_tokens[literacy_id].append(f"{qid} 命中知识点 {tag}")
 
-        error_analysis = answer.get("error_analysis") if isinstance(answer, dict) and isinstance(answer.get("error_analysis"), dict) else {}
+        error_analysis = _grounded_error_analysis(answer)
         error_type = error_analysis.get("error_type")
         if isinstance(error_type, str):
             weights = error_type_penalties.get(error_type.strip().lower())
@@ -281,16 +303,17 @@ def _build_rule_based_literacy_profile(
     for item in PROFILE_LITERACY_DIMENSIONS:
         literacy_id = item["literacy_id"]
         evidence = list(dict.fromkeys([qid for qid in literacy_evidence[literacy_id] if isinstance(qid, str) and qid]))[:3]
-        value = round(max(0.0, min(1.0, literacy_scores[literacy_id])), 2)
-        if value >= 0.75:
+        question_count = len(set(literacy_evidence[literacy_id]))
+        value = round(max(0.0, min(1.0, literacy_scores[literacy_id])), 2) if question_count else None
+        if value is None:
+            level = "unknown"
+        elif value >= 0.75:
             level = "high"
         elif value >= 0.45:
             level = "medium"
         else:
             level = "low"
         breakdown = literacy_breakdown[literacy_id]
-        confidence_hits = sum(int(v) for v in breakdown.values())
-        confidence = round(min(1.0, 0.35 + 0.1 * confidence_hits), 2) if confidence_hits > 0 else 0.3
         reason_tokens = list(dict.fromkeys(literacy_reason_tokens[literacy_id]))[:3]
         if reason_tokens:
             reason = "；".join(reason_tokens)
@@ -307,7 +330,11 @@ def _build_rule_based_literacy_profile(
                 "evidence": evidence,
                 "reason": reason,
                 "suggestion": suggestion,
-                "confidence": confidence,
+                "confidence": None,
+                "uncertainty": None,
+                "uncertainty_reason": "not_calibrated",
+                "question_count": question_count,
+                "value_kind": "profile_estimate",
                 "source_breakdown": breakdown,
             }
         )

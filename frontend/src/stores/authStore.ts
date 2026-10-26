@@ -1,10 +1,12 @@
 import { create } from "zustand";
-import { apiClient } from "../api/client";
+import { apiClient, configureAuth } from "../api/client";
+import { clearSessionQueries } from "./queryClient";
 
 interface AuthState {
   token: string | null;
   user: { id: number; username: string; role: string } | null;
   initialized: boolean;
+  authEpoch: number;
   login: (username: string, password: string) => Promise<void>;
   logout: () => void;
   init: () => void;
@@ -14,10 +16,22 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   token: null,
   user: null,
   initialized: false,
+  authEpoch: 0,
 
   login: async (username: string, password: string) => {
-    const resp = await apiClient.post("/auth/login", { username, password });
+    const authEpoch = get().authEpoch + 1;
+    set({ authEpoch });
+    const resp = await apiClient.post("/auth/login", { username, password }).catch((error: unknown) => {
+      if (get().authEpoch === authEpoch && !get().initialized) get().logout();
+      throw error;
+    });
     const { token, user } = resp.data.data;
+    if (get().authEpoch !== authEpoch) {
+      // A superseded login must not leave its new server session active.
+      apiClient.post("/auth/logout", undefined, { headers: { Authorization: `Bearer ${token}` } }).catch(() => {});
+      throw new Error("登录状态已变更，请重新登录");
+    }
+    clearSessionQueries();
     localStorage.setItem("token", token);
     set({ token, user, initialized: true });
   },
@@ -25,32 +39,35 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   logout: () => {
     const token = get().token;
     if (token) {
-      apiClient.post("/auth/logout").catch(() => {});
+      apiClient.post("/auth/logout", undefined, { headers: { Authorization: `Bearer ${token}` } }).catch(() => {});
     }
+    clearSessionQueries();
     localStorage.removeItem("token");
-    set({ token: null, user: null });
+    set({ token: null, user: null, initialized: true, authEpoch: get().authEpoch + 1 });
   },
 
-  init: () => {
+  init: async () => {
+    clearSessionQueries();
+    const authEpoch = get().authEpoch + 1;
     const token = localStorage.getItem("token");
     if (token) {
-      set({ token, initialized: true });
-      // Fetch user info
-      apiClient.get("/auth/me")
-        .then((resp) => set({ user: resp.data.data }))
-        .catch(() => { localStorage.removeItem("token"); set({ token: null }); });
+      set({ token, user: null, initialized: false, authEpoch });
+      try {
+        const resp = await apiClient.get("/auth/me");
+        if (get().authEpoch === authEpoch) set({ user: resp.data.data, initialized: true });
+      } catch {
+        if (get().authEpoch === authEpoch) get().logout();
+      }
     } else {
-      set({ initialized: true });
+      set({ token: null, user: null, initialized: true, authEpoch });
     }
   },
 }));
 
-import { configureAuth } from "../api/client";
-
-// Wire up auth token to API client
-useAuthStore.subscribe((state) => {
-  configureAuth(
-    () => state.token,
-    () => useAuthStore.getState().logout()
-  );
-});
+// Read the current generation at dispatch time, including before initialization.
+configureAuth(
+  () => useAuthStore.getState(),
+  (authEpoch) => {
+    if (useAuthStore.getState().authEpoch === authEpoch) useAuthStore.getState().logout();
+  },
+);

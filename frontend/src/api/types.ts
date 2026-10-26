@@ -150,6 +150,53 @@ export type FileRef = {
   page_index: number;
 };
 
+export type BatchStatus =
+  | "queued"
+  | "running"
+  | "succeeded"
+  | "partial"
+  | "failed"
+  | "canceled";
+
+export type BatchStudentProgress = {
+  student_id: string;
+  job_id: string;
+  status: JobStatus;
+  error_message: string | null;
+  has_result: boolean;
+  finished_at: string | null;
+};
+
+export type BatchProgress = {
+  batch_id: string;
+  status: BatchStatus;
+  total: number;
+  succeeded: number;
+  failed: number;
+  running: number;
+  queued: number;
+  canceled: number;
+  progress: number;
+  input_mode: string;
+  effective_mode: string;
+  template_job_id: string | null;
+  created_at: string;
+  updated_at: string;
+  students: BatchStudentProgress[];
+};
+
+export type BatchSummary = {
+  batch_id: string;
+  created_by: number;
+  total: number;
+  status: BatchStatus;
+  input_mode: string;
+  template_job_id: string | null;
+  effective_mode: string;
+  created_at: string;
+  updated_at: string;
+};
+
 // 状态中文映射
 export const STATUS_LABELS: Record<string, string> = {
   queued: "排队中",
@@ -171,4 +218,5 @@ export const STATUS_LABELS: Record<string, string> = {
   profiling: "生成画像中",
   completed: "已完成",
   error: "异常",
+  partial: "部分成功",
 };

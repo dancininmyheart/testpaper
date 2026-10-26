@@ -429,7 +429,8 @@ def _compact_profile_answers(answers: List[Dict[str, Any]]) -> List[Dict[str, An
         if not isinstance(answer, dict):
             continue
         compact: Dict[str, Any] = {}
-        for key in ("question_id", "sub_question_id", "status", "score", "max_score", "lost_score", "deducted_score", "is_correct"):
+        for key in ("question_id", "sub_question_id", "status", "score", "max_score", "lost_score", "deducted_score", "is_correct",
+                    "grading_status", "grading_source", "grading_conflicts", "review_required", "diagnosis_validation"):
             value = answer.get(key)
             if value is not None:
                 compact[key] = value
@@ -445,14 +446,15 @@ def _compact_profile_answers(answers: List[Dict[str, Any]]) -> List[Dict[str, An
             compact["error_analysis"] = {
                 key: _compact_text(value, 240) if isinstance(value, str) else value
                 for key, value in error_analysis.items()
-                if key in {"error_type", "wrong_step", "step_reason", "reason", "evidence", "suggestion"}
+                if key in {"error_type", "wrong_step", "step_reason", "reason", "evidence", "suggestion", "confidence", "evidence_source"}
             }
         correctness = answer.get("correctness")
         if isinstance(correctness, dict):
             compact["correctness"] = {
                 key: value
                 for key, value in correctness.items()
-                if key in {"by_answer_key", "source", "confidence", "conflict_with_teacher"}
+                if key in {"by_answer_key", "source", "confidence", "conflict_with_teacher", "reference_source",
+                           "reference_review_status", "reference_content_hash", "comparison_version"}
             }
         teacher_review = answer.get("teacher_review")
         if isinstance(teacher_review, dict):

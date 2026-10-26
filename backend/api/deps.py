@@ -1,13 +1,15 @@
 from __future__ import annotations
 
 import json
+import os
 import threading
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from types import SimpleNamespace
 
-from flask import Response, current_app, jsonify, request
+from flask import Response, current_app, g, jsonify, request
 
 from backend.app_context import AppContext
 from backend.application.auth_service import AuthUser
@@ -29,6 +31,7 @@ INTAKE_FILE_FIELDS = (
 )
 INTAKE_ALLOWED_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff", ".pdf"}
 INTAKE_MODE_OPTIONS = {"paper_answer_with_key", "paper_answer_auto_key", "paper_same_page", "pre_split_questions"}
+DEFAULT_MAX_UPLOAD_FILE_BYTES = 25 * 1024 * 1024
 
 
 def _utc_now_iso() -> str:
@@ -99,11 +102,28 @@ def _normalize_mode(value: Any, *, field: str = "manual_mode") -> str | None:
     return mode
 
 
+def _max_upload_file_bytes() -> int:
+    raw = os.getenv("MAX_UPLOAD_FILE_BYTES")
+    if raw is None or not raw.strip():
+        return DEFAULT_MAX_UPLOAD_FILE_BYTES
+    try:
+        return max(1, int(raw))
+    except ValueError:
+        return DEFAULT_MAX_UPLOAD_FILE_BYTES
+
+
 def _read_uploads(field_name: str) -> list[tuple[str, bytes, str | None]]:
     files = request.files.getlist(field_name)
     output: list[tuple[str, bytes, str | None]] = []
+    max_bytes = _max_upload_file_bytes()
     for item in files:
-        content = item.read()
+        content = item.read(max_bytes + 1)
+        if len(content) > max_bytes:
+            raise ApiError(
+                status_code=413,
+                message=f"{field_name} file exceeds {max_bytes} bytes",
+                code="UPLOAD_TOO_LARGE",
+            )
         output.append((item.filename or "upload.bin", content, item.mimetype))
     return output
 
@@ -150,6 +170,31 @@ def _require_job_access(user: AuthUser, job_id: str) -> dict[str, Any]:
     if user.role != "admin" and int(job["created_by"]) != user.id:
         raise ApiError(status_code=403, message="forbidden")
     return job
+
+
+def _require_project_access(user: AuthUser, project_id: str) -> Any:
+    ctx = _get_ctx()
+    cache = g.setdefault("project_access", {})
+    if project_id not in cache:
+        row = ctx.paper_repo.get_project_access(project_id)
+        cache[project_id] = SimpleNamespace(**row) if row else None
+    project = cache[project_id]
+    if project is None:
+        raise ApiError(status_code=404, message="project not found")
+    if user.role != "admin" and int(getattr(project, "created_by", None) or -1) != user.id:
+        raise ApiError(status_code=403, message="forbidden")
+    return project
+
+
+def _require_batch_access(user: AuthUser, batch_id: str) -> dict[str, Any]:
+    """权限校验：非 admin 只能访问自己创建的 batch。返回 batch 表头行。"""
+    ctx = _get_ctx()
+    batch = ctx.batch_repo.get_batch(batch_id) if ctx.batch_repo is not None else None
+    if batch is None:
+        raise ApiError(status_code=404, message="batch not found")
+    if user.role != "admin" and int(batch.get("created_by") or -1) != user.id:
+        raise ApiError(status_code=403, message="forbidden")
+    return batch
 
 
 def _require_draft_access(*, user: AuthUser, draft_id: str) -> dict[str, Any]:
