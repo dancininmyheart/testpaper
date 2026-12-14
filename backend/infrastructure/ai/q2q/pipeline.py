@@ -1,5 +1,6 @@
 import json
 import logging
+from collections.abc import Iterable
 from pathlib import Path
 
 from openai import APIStatusError, OpenAI
@@ -9,6 +10,7 @@ from backend.infrastructure.ai.profiles import load_ai_profile
 
 from . import KNOWLEDGE, PROMPTS, VariantEngine
 from .agents.analyzer import AnalyzerAgent
+from .agents.figure import FigureAgent, review
 from .agents.generator import GeneratorAgent
 from .agents.parser import ParserAgent
 from .agents.verifier import VerifierAgent
@@ -25,7 +27,7 @@ def _write(path: Path, model: BaseModel):
     return data
 
 
-def _issues(source: SourceQuestion) -> list[str]:
+def _issues(source: SourceQuestion, *, check_figure: bool = False) -> list[str]:
     issues = list(source.issues)
     if source.question_count > 1:
         issues.append("图片包含多道独立题目，请裁剪为单题后重试")
@@ -35,12 +37,13 @@ def _issues(source: SourceQuestion) -> list[str]:
         issues.append("无法确认题型")
     elif source.question.type in {"单选题", "多选题"} and len(source.question.options) < 2:
         issues.append("选择题缺少完整选项")
-    if source.requires_unreadable_figure:
-        issues.append("缺少可从文字恢复的关键图形条件")
+    if source.requires_unreadable_figure and not check_figure:
+        issues.append("缺少可从文字恢复的关键图形条件，请核对原图并补全题面。")
     return list(dict.fromkeys(issues))
 
 
-def run_variant(engine: VariantEngine, source, image, output, config, progress) -> dict:
+def run_variant(engine: VariantEngine, source, image, output, config, progress, *,
+                figure_urls: Iterable[str] | None = None) -> dict:
     result = {
         "status": "error", "stage": "prepare", "issues": [], "attempts": 0, "attempt_summaries": [],
         "knowledge_sha256": config.get("knowledge_sha256"), "source": None, "knowledge": None,
@@ -103,11 +106,13 @@ def run_variant(engine: VariantEngine, source, image, output, config, progress) 
         if knowledge.sha256 != config["knowledge_sha256"]:
             return finish("error", ["课程知识库已变更，请重新提交"])
 
+        check_figure = False
         if source is not None:
             stage("parse")
             original = SourceQuestion.model_validate(source)
             result["source"] = _write(output / "source.json", original)
-            if problems := _issues(original):
+            check_figure = bool(original.figure_refs or figure_urls)
+            if problems := _issues(original, check_figure=check_figure):
                 return finish("needs_review", problems)
 
         try:
@@ -128,7 +133,26 @@ def run_variant(engine: VariantEngine, source, image, output, config, progress) 
                 if problems := _issues(original):
                     return finish("needs_review", problems)
 
-            return adapt(original.question, knowledge, client, profile)
+            subject = original.question
+            if check_figure:
+                stage("figure_check")
+                try:
+                    check = FigureAgent(client, profile, PROMPTS).check(
+                        subject, figure_urls or [], engine.config_path, OpenAI,
+                    )
+                except Exception as exc:
+                    # A missing vision credential or uncertain interpretation
+                    # must not discard a usable teacher-approved question.
+                    logger.warning("Q2Q figure check unavailable (%s)", type(exc).__name__)
+                    check = review("图形核对未完成，请检查图文模型配置或网络。")
+                result["figure_check"] = check.model_dump()
+                if check.status == "needs_review":
+                    return finish("needs_review", check.issues)
+                if check.status == "supplemented":
+                    stem = subject.stem + "\n\n图中已知条件：\n" + "\n".join(check.conditions)
+                    subject = subject.model_copy(update={"stem": stem})
+
+            return adapt(subject, knowledge, client, profile)
     except APIStatusError as exc:
         return finish("error", [f"模型服务请求失败（HTTP {exc.status_code}），请核对服务配置后重试"])
     except Exception as exc:

@@ -36,8 +36,14 @@ export interface VariantJob {
 
 export interface VariantDetail extends VariantJob {
   image_url?: string;
+  project_figure_urls?: string[];
   can_revise: boolean;
   result: {
+    figure_check?: {
+      status: "text_sufficient" | "supplemented" | "needs_review";
+      conditions: string[];
+      issues: string[];
+    } | null;
     attempt_summaries?: {attempt: number; status: string; issues: string[]}[];
     source: { question: VariantQuestion | null; question_count: number; requires_unreadable_figure: boolean } | null;
     question: VariantQuestion | null;
@@ -82,5 +88,6 @@ export function listVariants(offset: number, limit: number) {
 }
 export const getVariant = (id: string) => apiGet<VariantDetail>(path(id));
 export const getVariantImage = (id: string) => apiGetBlob(path(id) + "/image");
+export const getVariantFigure = (id: string, index: number) => apiGetBlob(path(id) + "/figures/" + index);
 export const exportVariant = (id: string, format: "json" | "md") =>
   apiGetBlob(path(id) + "/export?format=" + format);

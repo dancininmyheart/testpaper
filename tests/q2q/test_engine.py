@@ -49,12 +49,18 @@ def engine(tmp_path, monkeypatch):
     monkeypatch.setenv("DEMO_MOCK_MODE", "false")
     monkeypatch.setenv("Q2Q_TEXT_PROFILE", "openai_text_deepseek_v4_pro")
     monkeypatch.setenv("DEEPSEEK_API_KEY", "not-a-real-credential")
+    monkeypatch.delenv("Q2Q_VISION_PROFILE", raising=False)
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-vision-key")
     monkeypatch.setenv("MINERU_API_KEY", "fake-mineru-key")
     monkeypatch.setenv("LLM_CONFIG_PATH", "llm_config.json")
-    calls, stages, responses = [], [], RESPONSES.copy()
+    calls, stages, responses, vision = [], [], RESPONSES.copy(), []
 
     def create(**kwargs):
-        payload = json.loads(kwargs["messages"][-1]["content"])
+        content = kwargs["messages"][-1]["content"]
+        if isinstance(content, list):
+            vision.append([item["image_url"]["url"] for item in content if item["type"] == "image_url"])
+            content = content[0]["text"]
+        payload = json.loads(content)
         calls.append(payload)
         response = responses[payload["task"]]
         content = response(payload) if callable(response) else response
@@ -77,11 +83,99 @@ def engine(tmp_path, monkeypatch):
     assert "not-a-real-credential" not in json.dumps(config)
     assert "fake-mineru-key" not in json.dumps(config)
 
-    def run(source=SOURCE, image=None):
+    def run(source=SOURCE, image=None, figure_urls=None):
         return api.run(source=source, image=image, output=tmp_path, config=config,
+                       figure_urls=figure_urls,
                        progress=lambda stage, index: stages.append((stage, index)))
 
-    return SimpleNamespace(run=run, calls=calls, stages=stages, responses=responses, config=config)
+    return SimpleNamespace(run=run, calls=calls, stages=stages, responses=responses, config=config, vision=vision)
+
+
+FIGURE = "data:image/png;base64,Y29udHJvbGxlZA=="
+DIAGRAM = dict(SOURCE, question=question("如图，两根绳长之和是多少？"),
+               figure_refs=["project_figure"], requires_unreadable_figure=True)
+MISSING = {"sufficient": False, "missing": ["两根绳子的长度"]}
+
+
+def test_decoration_never_requires_vision_or_rewrites_source(engine, monkeypatch):
+    monkeypatch.delenv("GEMINI_API_KEY")
+    engine.responses["check_figure_text"] = {"sufficient": True, "missing": []}
+    source = dict(DIAGRAM, question=question("如图，两根绳分别长 3x 和 2x，共长多少？"))
+    result = engine.run(source, figure_urls=[FIGURE])
+    assert result["status"] == "passed"
+    assert result["figure_check"] == {"status": "text_sufficient", "issues": [], "conditions": []}
+    assert engine.calls[0]["inputs"] == {"question": source["question"]}
+    assert engine.calls[1]["inputs"]["question"] == source["question"]
+    assert not engine.vision
+
+
+def test_figure_hint_without_unreadable_flag_or_attachment_checks_text_first(engine):
+    engine.responses["check_figure_text"] = {"sufficient": True, "missing": []}
+    result = engine.run(dict(SOURCE, figure_refs=["marker"]))
+    assert result["status"] == "passed"
+    assert result["figure_check"]["status"] == "text_sufficient"
+    assert not engine.vision
+
+
+def test_geometry_adds_only_confirmed_conditions_to_internal_question(engine, tmp_path, monkeypatch):
+    monkeypatch.setenv("Q2Q_VISION_PROFILE", "vision_tagger")
+    monkeypatch.setenv("ARK_API_KEY", "fake-ark-key")
+    monkeypatch.delenv("GEMINI_API_KEY")
+    engine.responses["check_figure_text"] = MISSING
+    conditions = ["两根绳分别标注 3x、2x"]
+    engine.responses["read_figure_conditions"] = {"conditions": conditions, "issues": []}
+    source = dict(DIAGRAM, question=dict(DIAGRAM["question"], options=["A. 5x"], subquestions=["总长？"]))
+    result = engine.run(source, figure_urls=[FIGURE])
+    assert result["figure_check"] == {"status": "supplemented", "conditions": conditions, "issues": []}
+    assert result["source"] == source == json.loads((tmp_path / "source.json").read_text(encoding="utf-8"))
+    assert engine.vision == [[FIGURE]]
+    assert ("figure_check", 0) in engine.stages
+    for call in engine.calls:
+        if call["task"] == "generate_question":
+            subject = call["inputs"]["source"]
+            assert subject["stem"].startswith(source["question"]["stem"])
+            assert conditions[0] in subject["stem"]
+            assert subject["options"] == source["question"]["options"]
+            assert subject["subquestions"] == source["question"]["subquestions"]
+    assert any(call["task"] == "generate_question" for call in engine.calls)
+    assert conditions[0] in engine.calls[2]["inputs"]["question"]["stem"]
+    assert FIGURE not in json.dumps(result)
+    assert all(FIGURE.encode() not in f.read_bytes() for f in tmp_path.rglob("*") if f.is_file())
+
+
+@pytest.mark.parametrize("urls", [[], ["https://example.org/x.jpg"], ["C:/image.png"]])
+def test_need_diagram_with_no_usable_attachment(engine, urls):
+    engine.responses["check_figure_text"] = MISSING
+    result = engine.run(DIAGRAM, figure_urls=urls)
+    assert result["status"] == result["figure_check"]["status"] == "needs_review"
+    assert result["attempts"] == 0
+    assert len(engine.calls) == 1 and not engine.vision
+    assert "补" in "".join(result["issues"])
+
+
+def test_unconfigured_vision_profile_keeps_question_for_review(engine, monkeypatch):
+    monkeypatch.delenv("GEMINI_API_KEY")
+    engine.responses["check_figure_text"] = MISSING
+    result = engine.run(DIAGRAM, figure_urls=[FIGURE])
+    assert result["status"] == result["figure_check"]["status"] == "needs_review"
+    assert result["source"] == DIAGRAM and not engine.vision
+
+
+@pytest.mark.parametrize("reply", [
+    {"conditions": ["长度可能为 3x"], "issues": ["第二根无法辨认"]},
+    {"conditions": ["目测两根绳长均为 3x"], "issues": []},
+    {"conditions": [], "issues": []},
+    {"conditions": [FIGURE], "issues": []},
+])
+def test_unreliable_vision_never_enters_generation(engine, reply):
+    engine.responses["check_figure_text"] = MISSING
+    engine.responses["read_figure_conditions"] = reply
+    result = engine.run(DIAGRAM, figure_urls=[FIGURE])
+    assert engine.vision == [[FIGURE]]
+    assert result["status"] == result["figure_check"]["status"] == "needs_review"
+    assert result["figure_check"]["conditions"] == []
+    assert not result["attempts"] and len(engine.calls) == 2
+    assert FIGURE not in json.dumps(result)
 
 
 def test_project_question_blind_verification_and_export(engine, tmp_path, monkeypatch):

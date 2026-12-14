@@ -55,7 +55,7 @@ test("standalone image and revision send only the original image or revised ques
     return apiResponse(config, { job_id: "v1", status: "queued" });
   };
   const image = new File(["fixture"], "one.png", { type: "image/png" });
-  const draft = { type: "填空题", stem: "1 + 1", options: [], subquestions: [] };
+  const draft = { type: "填空题", stem: "如图，线段 AB 的长度为 3，求 BC。", options: [], subquestions: [] };
   await submitImageVariant(image, "upload");
   await retryVariant("v1", "again");
   await retryVariant("v1", "edit", draft);
@@ -67,6 +67,50 @@ test("standalone image and revision send only the original image or revised ques
   assert.deepEqual(JSON.parse(requests[1].data), { request_id: "again" });
   assert.deepEqual(JSON.parse(requests[2].data), { request_id: "edit", question: draft });
   assert.deepEqual(requests[3].params, { offset: 8, limit: 9 });
+});
+
+test("project figures use authenticated blob requests scoped to job and figure index", async (t) => {
+  const app = await createTestApp(t);
+  const { apiClient, configureAuth } = await app.load("/src/api/client.ts");
+  const { getVariantFigure } = await app.load("/src/api/questionVariants.ts");
+  configureAuth(() => ({ token: "test", authEpoch: 1 }), () => {});
+  const blob = new Blob(["figure"], { type: "image/png" });
+  apiClient.defaults.adapter = async config => {
+    assert.equal(config.url, "/question-variants/v1/figures/2");
+    assert.equal(config.responseType, "blob");
+    assert.equal(config.headers.Authorization, "Bearer test");
+    return { ...apiResponse(config, null), data: blob };
+  };
+  assert.equal(await getVariantFigure("v1", 2), blob);
+});
+
+test("figure checks keep diagrams visible during review and distinguish the three outcomes", async (t) => {
+  const app = await createTestApp(t);
+  const { default: Detail } = await app.load("/src/pages/QuestionVariantDetail.tsx");
+  const view = (figure_check) => render(Detail, "/question-variants/:jobId", "/question-variants/v", [
+    [["question-variant", "v"], {
+      job_id: "v", source_kind: "project", project_id: "p", question_id: "Q1",
+      status: figure_check ? "succeeded" : "running", stage: "figure_check",
+      project_figure_urls: ["/api/v1/question-variants/v/figures/0", "https://invalid.test/secret"],
+      can_revise: true, issues: [], result: figure_check ? {
+        source: { question: { type: "解答题", stem: "如图，求角度。", options: [], subquestions: [] } },
+        figure_check: { conditions: [], issues: [], ...figure_check },
+      } : null,
+    }],
+  ]);
+  const running = view(null);
+  assert.match(running, /核对图形条件/);
+  assert.match(running, /原题配图 1/);
+  assert.match(running, /原题配图 2/);
+  assert.doesNotMatch(running, /invalid.test/);
+  assert.match(view({ status: "text_sufficient" }), /文字条件已足够/);
+  const supplemented = view({ status: "supplemented", conditions: ["垂直关系 $AB \\perp BC$"] });
+  assert.match(supplemented, /从配图补充的条件/);
+  assert.match(supplemented, /垂直关系/);
+  assert.match(supplemented, /katex/);
+  const review = view({ status: "needs_review", issues: ["角度标注模糊"] });
+  assert.match(review, /角度标注模糊/);
+  assert.match(review, /补充缺失的图形条件/);
 });
 
 test("verify outcome and server permission before exporting even when a candidate exists", async (t) => {

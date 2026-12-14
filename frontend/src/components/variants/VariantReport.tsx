@@ -1,7 +1,7 @@
 import MathText from "../MathText";
 import type { KnowledgeProfile, VariantDetail, VariantQuestion, VariantSolution } from "../../api/questionVariants";
 import { useQuery } from "@tanstack/react-query";
-import { getVariantImage } from "../../api/questionVariants";
+import { getVariantFigure, getVariantImage } from "../../api/questionVariants";
 import { ImagePreview, isActive, QuestionBody } from "./VariantControls";
 
 function Question({ question }: { question: VariantQuestion }) {
@@ -43,21 +43,50 @@ const auditLabels: Record<string, string> = {
 };
 const mathLabels = { verified: "通过", error: "未通过", not_applicable: "未覆盖" };
 
+function SourceImage({ jobId, index }: { jobId: string; index?: number }) {
+  const image = useQuery({
+    queryKey: ["question-variant-image", jobId, index],
+    queryFn: () => index == null ? getVariantImage(jobId) : getVariantFigure(jobId, index),
+    staleTime: Infinity,
+  });
+  const label = index == null ? "上传的原题" : "原题配图 " + (index + 1);
+  return <figure className="space-y-2">
+    {index != null && <figcaption className="text-xs font-semibold text-slate-600">{label}</figcaption>}
+    {image.data ? <ImagePreview blob={image.data} alt={label} /> : image.isError ?
+      <p>图片加载失败。<button className="text-primary underline" onClick={() => image.refetch()}>重新加载</button></p> :
+      <p className="text-slate-600">正在读取图片…</p>}
+  </figure>;
+}
+
+function FigureCheck({ job }: { job: VariantDetail }) {
+  const check = job.result?.figure_check;
+  if (!check) return null;
+  const review = check.status === "needs_review";
+  return <div className={"space-y-2 rounded-btn p-3 " + (review ? "bg-amber-50 text-amber-900" : "bg-slate-50")}>
+    <h3 className="font-semibold">{review ? "图形条件待复核" :
+      check.status === "supplemented" ? "从配图补充的条件" : "文字条件已足够"}</h3>
+    {!!check.conditions.length && <ul className="list-disc pl-5">
+      {check.conditions.map((text, i) => <li key={i}><MathText text={text} /></li>)}
+    </ul>}
+    {check.issues.filter(text => !job.issues.includes(text)).map((text, i) => <p key={i}><MathText text={text} /></p>)}
+    {review && <p>{job.can_revise ? "请点击上方“修订原题副本”，补充缺失的图形条件后重新生成。" :
+      job.image_url ? "请重新上传图形和标注清晰的单题图片。" : "请对照原卷核实图形与标注。"}</p>}
+  </div>;
+}
+
 export default function VariantReport({ job }: { job: VariantDetail }) {
   const { result } = job;
   const check = result?.verification;
-  const image = useQuery({
-    queryKey: ["question-variant-image", job.job_id],
-    queryFn: () => getVariantImage(job.job_id), enabled: Boolean(job.image_url), staleTime: Infinity,
-  });
+  const figures = job.project_figure_urls ?? [];
   return <div className="space-y-5 text-sm leading-relaxed [overflow-wrap:anywhere]">
-    {(job.image_url || result?.source?.question || result?.question) &&
+    {(job.image_url || figures.length > 0 || result?.figure_check || result?.source?.question || result?.question) &&
       <div className="grid lg:grid-cols-2 gap-4">
         <section className="min-w-0 rounded-card bg-white border border-slate-200 p-5 space-y-4 overflow-x-auto">
           <h2 className="font-bold text-base">原题</h2>
-          {job.image_url && (image.data ? <ImagePreview blob={image.data} /> :
-            <p>{image.isError ? "无法读取原图" : "正在读取原图…"}</p>)}
+          {job.image_url && <SourceImage jobId={job.job_id} />}
           {result?.source?.question && <Question question={result.source.question} />}
+          {figures.map((_, i) => <SourceImage key={i} jobId={job.job_id} index={i} />)}
+          <FigureCheck job={job} />
           {result?.knowledge && <Points profile={result.knowledge} />}
         </section>
         {result?.question ? <section className="min-w-0 rounded-card border border-indigo-200 bg-white p-5 space-y-4 overflow-x-auto">

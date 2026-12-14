@@ -40,6 +40,18 @@ class VariantRepository:
             "SELECT * FROM question_variant_jobs WHERE job_id=?", (job_id,)
         ))
 
+    def figure_path(self, project_id: str, root_id: str, file_id: int) -> str | None:
+        """Only a linked illustration of this question or one of its parts."""
+        row = self.db.query_one(
+            """SELECT f.local_path FROM paper_project_files f
+               JOIN paper_question_images i ON i.project_id=f.project_id AND i.file_id=f.id
+               JOIN paper_questions q ON q.project_id=i.project_id AND q.question_id=i.question_id
+               WHERE f.project_id=? AND f.id=? AND f.category='question_images'
+                 AND (q.question_id=? OR q.parent_question_id=?) LIMIT 1""",
+            (project_id, file_id, root_id, root_id),
+        )
+        return row["local_path"] if row else None
+
     def get_request(self, created_by: int, request_id: str) -> dict | None:
         return self._decode(self.db.query_one(
             "SELECT * FROM question_variant_jobs WHERE created_by=? AND request_id=?",

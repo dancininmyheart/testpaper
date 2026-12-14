@@ -6,7 +6,7 @@ import io
 from pathlib import Path
 from uuid import uuid4
 
-from backend.application.question_variant_source import TYPES, project_sources, revise_source
+from backend.application.question_variant_source import TYPES, clean_question, project_sources, revise_source
 from backend.domain.errors import ProjectConflict
 
 
@@ -20,15 +20,19 @@ def _require_reviewed(repo, project_id):
         raise ProjectConflict("请先确认项目试题，或等待当前处理完成")
 
 
+def _snapshot(repo, project_id, question_id):
+    return project_sources(repo.get_questions(project_id), repo.get_question_images(project_id)).get(question_id)
+
+
 def submit_project_question(service, repo, *, project_id, actor_user_id, request_id, body):
     question_id = body.get("question_id")
     if not isinstance(question_id, str) or not question_id.strip():
         raise InvalidVariantInput("请选择项目中的一道试题")
     _require_reviewed(repo, project_id)
-    entry = project_sources(repo.get_questions(project_id)).get(question_id)
+    entry = _snapshot(repo, project_id, question_id)
     if entry is None:
         raise InvalidVariantInput("未找到该项目中的试题")
-    source, digest = entry
+    source, digest, file_ids = entry
     if body.get("expected_source_hash", digest) != digest:
         raise ProjectConflict("题面已经变化，请刷新后重新确认")
     kind = body.get("question_type")
@@ -40,13 +44,16 @@ def submit_project_question(service, repo, *, project_id, actor_user_id, request
 
     def validate():
         _require_reviewed(repo, project_id)
-        current = project_sources(repo.get_questions(project_id)).get(question_id)
-        if not current or current[1] != digest:
+        current = _snapshot(repo, project_id, question_id)
+        if not current or current.digest != digest:
             raise ProjectConflict("题面已经变化，请刷新后重新确认")
 
+    payload = {"source": source}
+    if file_ids:
+        payload["figure_ids"] = list(file_ids)
     return service.submit(actor_user_id=actor_user_id, request_id=request_id,
                           project_id=project_id, question_id=question_id,
-                          payload={"source": source}, validate=validate)
+                          payload=payload, validate=validate)
 
 
 def _image_type(data: bytes) -> str:
@@ -87,6 +94,16 @@ def retry_variant(service, repo, job, *, actor_user_id, request_id, body):
     if job["status"] not in ("succeeded", "failed"):
         raise ProjectConflict("当前任务不能重新提交")
     payload = dict(job["payload"])
+    # Older project jobs stored only a blanket "unreadable" flag. Rebuild
+    # their attachment references only if the original question still matches.
+    old = payload.get("source") or {}
+    if job["project_id"] and old.get("requires_unreadable_figure") and not old.get("figure_refs"):
+        current = _snapshot(repo, job["project_id"], job["question_id"])
+        original = clean_question(old.get("question"))
+        payload["source"] = dict(old, question=original, figure_refs=["题面含图形线索"])
+        if current and original and current.source["question"]:
+            if dict(current.source["question"], type=original["type"]) == original:
+                payload["figure_ids"] = list(current.file_ids)
     if "question" in body:
         result = service.read_result(job)
         if not can_revise(result):

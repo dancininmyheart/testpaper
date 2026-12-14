@@ -58,6 +58,31 @@ def test_missing_parent_and_figure_are_not_silently_ignored():
     assert source(row("如图，求 x", image_refs=["../../file"]))["requires_unreadable_figure"]
 
 
+def test_decorative_figures_do_not_make_a_complete_question_unreadable():
+    q = source(row("已知 t=√(h/5)，h=50，求 t。\n![](images/scan.jpg)",
+                   matched_image_ids=["scan.jpg"]))
+    assert not q["requires_unreadable_figure"]
+    assert q["question"]["stem"] == "已知 t=√(h/5)，h=50，求 t。"
+    assert "scan.jpg" not in str(q)
+    assert not source(row("求 2+3", images_on_page=["other.jpg"]))["requires_unreadable_figure"]
+
+
+def test_revisions_can_retain_figure_words_and_recheck_the_conditions():
+    q = source(row("如图，求 x。"))
+    edited = dict(q["question"], stem="如图，直角三角形的两条直角边均为 2，求斜边 x。")
+    changed = revise_source(q, edited)
+    assert changed["question"] == edited and changed["figure_refs"]
+    assert not changed["requires_unreadable_figure"]
+
+
+def test_duplicate_mineru_content_names_only_send_one_copy_in_order():
+    images = [dict(question_id="Q1", file_id=i, file_category="question_images",
+                   file_name=name * 64 + ".jpg") for i, name in enumerate("abab", 1)]
+    snapshot = project_sources([row("如图，求 x")], images)["Q1"]
+    assert snapshot.file_ids == (1, 2)
+    assert snapshot.source["figure_refs"] == ["图1", "图2"]
+
+
 def test_revision_only_accepts_a_single_question_without_answer_or_metadata():
     original = source(row("问题"))
     edit = dict(type="填空题", stem="修改", options=[], subquestions=[])

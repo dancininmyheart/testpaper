@@ -8,7 +8,7 @@ import MathText from "../MathText";
 export const isActive = (job: VariantJob) => job.status === "queued" || job.status === "running";
 
 const stages: Record<string, string> = {
-  ocr: "识别图片", parse: "解析题面", analyze: "匹配知识点",
+  ocr: "识别图片", parse: "解析题面", figure_check: "核对图形条件", analyze: "匹配知识点",
   generate: "改编新题", verify: "独立解题与校验", export: "整理结果",
 };
 
@@ -27,14 +27,14 @@ export function VariantStatus({ job }: { job: VariantJob }) {
   </span>;
 }
 
-export function ImagePreview({ blob }: { blob: Blob }) {
+export function ImagePreview({ blob, alt = "上传的原题" }: { blob: Blob; alt?: string }) {
   const [url, setUrl] = useState("");
   useEffect(() => {
     const next = URL.createObjectURL(blob);
     setUrl(next);
     return () => URL.revokeObjectURL(next);
   }, [blob]);
-  return url ? <img className="max-h-64 w-full object-contain rounded-btn" src={url} alt="上传的原题" /> : null;
+  return url ? <img className="max-h-64 w-full object-contain rounded-btn" src={url} alt={alt} /> : null;
 }
 
 export function useVariantSubmission<T>(submit: (value: T, id: string) => Promise<Submission>) {
@@ -85,7 +85,7 @@ export function ProjectVariant({ projectId, question }: { projectId: string; que
   const submit = useVariantSubmission((value: string, id) => submitProjectVariant(projectId, question, value, id));
   if (!open) return <Button size="sm" onClick={() => setOpen(true)}>以题生题</Button>;
   return <div className="rounded-btn bg-primary-light p-4 space-y-3">
-    <p className="text-sm text-slate-700">请核对完整题面和题型。生成一道初中数学变式题，原卷保持不变。</p>
+    <p className="text-sm text-slate-700">请核对完整题面和题型。若有配图，系统可能读取关联图片以核对图形条件。生成变式题不会改动原卷。</p>
     {source && <div className="text-sm rounded-btn bg-white p-3"><QuestionBody question={source} /></div>}
     <QuestionTypeField value={type} onChange={setType} />
     {submit.error && <p role="alert" className="text-red-700 text-sm">{submit.error.message}</p>}

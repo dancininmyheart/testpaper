@@ -17,7 +17,7 @@ function Revision({ original, onSubmit, busy }: {
     ...original, type: questionTypes.includes(original.type) ? original.type : "",
   }));
   return <form onSubmit={e => { e.preventDefault(); onSubmit(draft); }} className="space-y-4 text-sm">
-    <p>请补全题面和图形条件。修订后将重新分析考点、生成并验题，原题和历史记录保持不变。</p>
+    <p>请补全题面和图形条件，可以保留“如图”等表述。提交后会重新核对图形条件、生成并验题，原题和历史记录保持不变。</p>
     <QuestionTypeField value={draft.type} onChange={type => setDraft({ ...draft, type })} />
     <label className="block">题干
       <textarea className={inputStyle} rows={4} required value={draft.stem}

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import base64
 import hashlib
+import io
 import json
 import logging
 import re
@@ -81,6 +83,38 @@ class QuestionVariantService:
     def read_image(self, job: dict) -> bytes:
         return self._input_image(job)[1]
 
+    def read_figure(self, job: dict, index: int) -> tuple[bytes, str]:
+        from PIL import Image
+
+        payload = job["payload"]
+        ids = payload.get("figure_ids", [])
+        if not job.get("project_id") or not 0 <= index < len(ids):
+            raise FileNotFoundError("figure not found")
+        path = self.repo.figure_path(job["project_id"], payload["source"]["number"], ids[index])
+        if not path:
+            raise FileNotFoundError("figure not found")
+        try:
+            data = self.storage.read_bytes(path)
+            with Image.open(io.BytesIO(data), formats=["PNG", "JPEG", "WEBP"]) as image:
+                if image.width * image.height > 20_000_000 or getattr(image, "is_animated", False):
+                    raise FileNotFoundError("invalid figure")
+                mime = Image.MIME[image.format]
+                image.verify()
+            return data, mime
+        except (Image.DecompressionBombError, OSError, SyntaxError, ValueError) as exc:
+            raise FileNotFoundError("figure unavailable") from exc
+
+    def _figure_urls(self, job: dict):
+        # The engine only consumes this iterator when the text is insufficient.
+        # Never silently renumber a partial set of diagrams.
+        size = 0
+        for index in range(len(job["payload"]["figure_ids"])):
+            data, mime = self.read_figure(job, index)
+            size += len(data)
+            if size > 20 * 1024 * 1024:
+                raise ValueError("project illustrations too large")
+            yield f"data:{mime};base64,{base64.b64encode(data).decode('ascii')}"
+
     def _output(self, job: dict) -> Path:
         if not re.fullmatch("[a-f0-9]{32}", job["job_id"]) or int(job["execution_no"]) < 1:
             raise FileNotFoundError("result not found")
@@ -135,8 +169,9 @@ class QuestionVariantService:
             image = None if source is not None else self._input_image(job)[0]
             output = self._output(job)
             output.mkdir(parents=True, exist_ok=False)
+            figures = {"figure_urls": self._figure_urls(job)} if job["payload"].get("figure_ids") else {}
             result = self.engine.run(source=source, image=image, output=output,
-                                     config=job["config"], progress=progress)
+                                     config=job["config"], progress=progress, **figures)
             outcome, stage, attempts = result["status"], result["stage"], result["attempts"]
             issues = result["issues"]
             if outcome not in {"passed", "needs_review", "verification_failed", "error"}:

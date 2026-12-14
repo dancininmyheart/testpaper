@@ -5,13 +5,29 @@ import hashlib
 import json
 import re
 from collections import defaultdict
+from typing import NamedTuple
 
 TYPES = {"单选题", "多选题", "填空题", "解答题", "判断题", "简答题"}
 ALIASES = {"fill": "填空题", "solve": "解答题", "single_choice": "单选题",
            "multiple_choice": "多选题", "单项选择题": "单选题", "多项选择题": "多选题"}
 _OPTION = re.compile(r"(?:^|\s)([A-H])[.．、]\s*")
 _PART = re.compile(r"(?m)(?:^|(?<=[。：；;]))[ \t]*[（(](\d{1,2})[)）][ \t]*")
-_FIGURE = re.compile(r"如图|见图|下图|图中|!\[.*?\]\(|\[image:", re.I)
+_FIGURE = re.compile(r"如图|见图|下图|图中|图示|阴影部分|观察图|根据图|图所示|图[一二三四五\d]")
+_IMAGE = re.compile(r"!\[[^\]\n]*\]\([^)\n]*\)|\[image:[^\]\n]*\]|<img\b[^>]*>", re.I)
+
+
+class ProjectSource(NamedTuple):
+    source: dict
+    digest: str
+    file_ids: tuple[int, ...]
+
+
+def clean_question(question: dict | None) -> dict | None:
+    if not question:
+        return None
+    return dict(question, stem=_IMAGE.sub("", question["stem"]).strip(),
+                options=[_IMAGE.sub("【配图】", value) for value in question["options"]],
+                subquestions=[_IMAGE.sub("【配图】", value) for value in question["subquestions"]])
 
 
 def _text(row: dict) -> str:
@@ -48,12 +64,14 @@ def _split_labels(stem: str, pattern: re.Pattern, values: list[str], issues: lis
     return stem[:matches[0].start()].strip(), extracted
 
 
-def _build(row: dict, children: list[dict], missing_parent: bool) -> dict:
+def _build(row: dict, children: list[dict], missing_parent: bool, file_ids: tuple[int, ...]) -> dict:
     raw = row.get("raw") or {}
     kind = row.get("question_type")
     kind = kind if kind in TYPES else ALIASES.get(kind, "未知")
     issues = ["缺少母题，请补全公共条件"] if missing_parent else []
-    stem = _text(row)
+    # Markdown image targets and OCR filenames never become file locations.
+    original = _text(row)
+    stem = _IMAGE.sub("", original).strip()
     options = raw.get("options") or []
     if isinstance(options, dict):
         options = [f"{key}. {str(value).strip()}" if str(value or "").strip() else ""
@@ -79,21 +97,35 @@ def _build(row: dict, children: list[dict], missing_parent: bool) -> dict:
         issues.append("选项或小问内容为空")
         subs = [text for text in subs if text]
         options = [text for text in options if text]
-    figure = any(_FIGURE.search(_text(q)) or any((q.get("raw") or {}).get(k)
-                 for k in ("image_refs", "images_on_page", "matched_image_ids"))
-                 for q in [row, *children])
+    mentioned = any(_FIGURE.search(text) for text in (stem, *options, *subs))
+    has_image = any(_IMAGE.search(text) for text in (original, *options, *subs)) or any(
+        (q.get("raw") or {}).get(k) for q in [row, *children]
+        for k in ("image_refs", "images_on_page", "matched_image_ids")
+    )
+    refs = [f"图{i + 1}" for i in range(len(file_ids))]
+    if not refs and (mentioned or has_image):
+        refs = ["题面含图形线索"]
     return {
         "question_count": 1, "number": str(row["question_id"]),
-        "question": dict(type=kind, stem=stem, options=options, subquestions=subs) if stem else None,
-        "original_answer": None, "figure_refs": [], "requires_unreadable_figure": figure,
+        "question": clean_question(dict(type=kind, stem=stem, options=options, subquestions=subs)) if stem else None,
+        "original_answer": None, "figure_refs": refs,
+        "requires_unreadable_figure": mentioned and not file_ids,
         "issues": issues,
     }
 
 
-def project_sources(rows: list[dict]) -> dict[str, tuple[dict, str]]:
+def project_sources(rows: list[dict], images=()) -> dict[str, ProjectSource]:
     """All children share the complete parent snapshot, including the sibling order."""
     ids = {row["question_id"] for row in rows}
     children = defaultdict(list)
+    by_question = defaultdict(dict)
+    for image in images:
+        if image.get("file_category") == "question_images":
+            # MinerU can link a cached crop twice with distinct file IDs.
+            # Ordinary filenames such as image.jpg are not content identifiers.
+            name = image.get("file_name") or ""
+            key = name if re.fullmatch(r"[0-9a-fA-F]{64}\.\w+", name) else image["file_id"]
+            by_question[image["question_id"]].setdefault(key, image["file_id"])
     for row in rows:
         parent = row.get("parent_question_id")
         if parent in ids and parent != row["question_id"]:
@@ -104,9 +136,14 @@ def project_sources(rows: list[dict]) -> dict[str, tuple[dict, str]]:
         parent = row.get("parent_question_id")
         if parent in ids and parent != key:
             continue
-        source = _build(row, children[key], bool(parent))
-        encoded = json.dumps(source, sort_keys=True, ensure_ascii=False).encode()
-        result[key] = source, hashlib.sha256(encoded).hexdigest()
+        linked = {}
+        for part in [row, *children[key]]:
+            for ref, file_id in by_question[part["question_id"]].items():
+                linked.setdefault(ref, file_id)
+        files = tuple(linked.values())
+        source = _build(row, children[key], bool(parent), files)
+        encoded = json.dumps([source, files] if files else source, sort_keys=True, ensure_ascii=False).encode()
+        result[key] = ProjectSource(source, hashlib.sha256(encoded).hexdigest(), files)
         for child in children[key]:
             result[child["question_id"]] = result[key]
     return result
@@ -128,9 +165,9 @@ def revise_source(source: dict, question: dict) -> dict:
         raise ValueError("题目内容为空或过长")
     if kind in ("单选题", "多选题") and len(question["options"]) < 2:
         raise ValueError("请补全选择题选项")
-    if any(_FIGURE.search(text) for text in texts):
-        raise ValueError("请将关键图形条件完整改写成文字")
-    if source.get("requires_unreadable_figure") and question["stem"] == source["question"]["stem"]:
-        raise ValueError("请补全图形条件后再试")
+    if any(_IMAGE.search(text) for text in texts):
+        raise ValueError("请用文字补充条件，不要粘贴图片链接")
+    check = (source.get("figure_refs") or source.get("requires_unreadable_figure")
+             or any(_FIGURE.search(text) for text in texts))
     return dict(source, question=question, original_answer=None, issues=[],
-                figure_refs=[], requires_unreadable_figure=False)
+                figure_refs=["题面含图形线索"] if check else [], requires_unreadable_figure=False)

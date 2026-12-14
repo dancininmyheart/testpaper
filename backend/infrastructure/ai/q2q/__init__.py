@@ -6,7 +6,7 @@ platform owns credentials, OCR, execution directories and job publication.
 import hashlib
 import json
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
 
@@ -37,7 +37,8 @@ class VariantEngine:
             return {"configuration_error": True}
 
     def run(self, *, source: dict | None, image: Path | None, output: Path,
-            config: dict, progress: Callable[[str, int], None]) -> dict:
+            config: dict, progress: Callable[[str, int], None],
+            figure_urls: Iterable[str] | None = None) -> dict:
         # Defer loading the SDK and SymPy until a worker actually claims a job.
         from .pipeline import run_variant
-        return run_variant(self, source, image, output, config, progress)
+        return run_variant(self, source, image, output, config, progress, figure_urls=figure_urls)

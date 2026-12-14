@@ -31,12 +31,16 @@ class BaseAgent:
                 return choice.message.content
         raise ValueError("响应为空或未正常结束")
 
-    def _ask(self, task: str, inputs: dict, model: type[T]) -> T:
+    def _ask(self, task: str, inputs: dict, model: type[T], *, images: list[str] | None = None) -> T:
         user = json.dumps({"task": task, "inputs": inputs}, ensure_ascii=False)
         schema = json.dumps(model.model_json_schema(), ensure_ascii=False)
         system = f"{self.system_prompt}\n\n当前任务的严格 JSON Schema：\n{schema}"
         for attempt in range(2):
-            messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
+            content = user
+            if images:
+                content = [{"type": "text", "text": user}]
+                content.extend({"type": "image_url", "image_url": {"url": url}} for url in images)
+            messages = [{"role": "system", "content": system}, {"role": "user", "content": content}]
             try:
                 return model.model_validate_json(self._call_llm(messages))
             except ValidationError as exc:

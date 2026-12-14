@@ -464,11 +464,11 @@ class PaperRepository:
 
     def get_question_images(self, project_id: str) -> list[dict[str, Any]]:
         rows = self.db.query_all(
-            """SELECT pqi.*, ppf.file_name, ppf.local_path, ppf.content_type
+            """SELECT pqi.*, ppf.file_name, ppf.local_path, ppf.content_type, ppf.category AS file_category
                FROM paper_question_images pqi
-               JOIN paper_project_files ppf ON pqi.file_id = ppf.id
+                 JOIN paper_project_files ppf ON pqi.file_id = ppf.id AND pqi.project_id = ppf.project_id
                WHERE pqi.project_id=?
-               ORDER BY pqi.sort_order ASC""",
+                 ORDER BY pqi.sort_order ASC, pqi.file_id ASC""",
             (project_id,),
         )
         return [dict(row) for row in rows]

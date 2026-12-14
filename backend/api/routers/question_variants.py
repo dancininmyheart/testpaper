@@ -123,7 +123,22 @@ def detail(job_id):
     data["can_revise"] = data["can_retry"] and can_revise(result)
     if job["source_kind"] == "image":
         data["image_url"] = url_for(".image", job_id=job_id)
+    elif job["payload"].get("figure_ids"):
+        data["project_figure_urls"] = [
+            url_for(".figure", job_id=job_id, index=index)
+            for index in range(len(job["payload"]["figure_ids"]))
+        ]
     return _json_response(data)
+
+
+@bp.get("/question-variants/<job_id>/figures/<int:index>")
+def figure(job_id, index):
+    user, _ = _require_user("teacher", "admin")
+    job = _authorized_job(user, job_id)
+    data, mime = _get_ctx().question_variant_service.read_figure(job, index)
+    return Response(data, mimetype=mime, headers={
+        "X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store",
+    })
 
 
 @bp.post("/question-variants/<job_id>/retry")

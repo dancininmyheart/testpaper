@@ -383,12 +383,12 @@ class PaperService:
                 item["content_markdown"] = self._stored_question_text(question)
                 canonical.append(item)
             payload = build_mineru_review_payload(self, project_id, canonical, canonical=True)
-            sources = project_sources(questions)
+            sources = project_sources(questions, self.paper_repo.get_question_images(project_id))
             for item in payload["questions"]:
                 snapshot = sources.get(item["question_id"])
                 if snapshot:
-                    item["source_hash"] = snapshot[1]
-                    item["variant_question"] = snapshot[0]["question"]
+                    item["source_hash"] = snapshot.digest
+                    item["variant_question"] = snapshot.source["question"]
         else:
             artifact_dir = self.paper_repo.get_mineru_artifact_dir(project_id)
             raw = read_mineru_artifact_questions(artifact_dir) if artifact_dir else []
