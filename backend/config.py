@@ -54,6 +54,7 @@ class AppSettings:
     mastery_event_ledger_enabled: bool = False
     require_reference_manifest: bool = False
     student_state_v3_owner_ids: frozenset[int] = frozenset()
+    q2q_enabled: bool = True
 
     @classmethod
     def load(cls) -> "AppSettings":
@@ -97,6 +98,7 @@ class AppSettings:
             student_state_model=student_state_model,
             mastery_event_ledger_enabled=_as_bool(os.getenv("MASTERY_EVENT_LEDGER_ENABLED"), False),
             require_reference_manifest=_as_bool(os.getenv("REQUIRE_REFERENCE_MANIFEST"), False),
+            q2q_enabled=_as_bool(os.getenv("Q2Q_ENABLED"), True),
             student_state_v3_owner_ids=owner_ids,
         )
 

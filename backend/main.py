@@ -9,6 +9,7 @@ from werkzeug.exceptions import HTTPException, MethodNotAllowed
 
 from backend.api.deps import ApiError, IntakeDraftStore, _json_response
 from backend.api.routers import analysis, auth, batches, intake, legacy, mastery, paper_projects, students, group_portraits
+from backend.api.routers import question_variants
 from backend.app_context import AppContext
 from backend.config import AppSettings
 from backend.domain.state_machine import InvalidProjectTransition
@@ -136,6 +137,7 @@ def create_app(*, start_worker: bool = True) -> Flask:
     app.register_blueprint(mastery.bp)
     app.register_blueprint(legacy.bp)
     app.register_blueprint(paper_projects.bp)
+    app.register_blueprint(question_variants.bp)
     app.register_blueprint(students.bp)
     app.register_blueprint(group_portraits.bp)
 

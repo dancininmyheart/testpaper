@@ -137,7 +137,8 @@ class PaperRepository:
         with self.db.transaction():
             if self.get_project(project_id) is None:
                 return False
-            for table, key in (("analysis_jobs", "paper_project_id"), ("paper_generation_jobs", "project_id")):
+            for table, key in (("analysis_jobs", "paper_project_id"), ("paper_generation_jobs", "project_id"),
+                               ("question_variant_jobs", "project_id")):
                 if self.db.query_one(f"SELECT 1 FROM {table} WHERE {key}=? AND status='running' LIMIT 1", (project_id,)):
                     raise ProjectConflict("project has running jobs; wait for completion before deleting")
                 self.db.execute(

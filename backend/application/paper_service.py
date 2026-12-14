@@ -9,6 +9,7 @@ from typing import Any
 
 from backend.application.audit_service import AuditService
 from backend.application.project_state_service import ProjectStateService
+from backend.application.question_variant_source import project_sources
 from backend.infrastructure.repositories import PaperRepository
 from backend.infrastructure.security import make_job_id
 from backend.infrastructure.storage import LocalFileStorage
@@ -382,6 +383,12 @@ class PaperService:
                 item["content_markdown"] = self._stored_question_text(question)
                 canonical.append(item)
             payload = build_mineru_review_payload(self, project_id, canonical, canonical=True)
+            sources = project_sources(questions)
+            for item in payload["questions"]:
+                snapshot = sources.get(item["question_id"])
+                if snapshot:
+                    item["source_hash"] = snapshot[1]
+                    item["variant_question"] = snapshot[0]["question"]
         else:
             artifact_dir = self.paper_repo.get_mineru_artifact_dir(project_id)
             raw = read_mineru_artifact_questions(artifact_dir) if artifact_dir else []

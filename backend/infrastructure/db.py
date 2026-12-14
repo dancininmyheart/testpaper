@@ -546,6 +546,28 @@ class Database:
 
     _DEFAULT_MIGRATIONS.append(_migration_0006_learning_context_freeze)
 
+    @staticmethod
+    def _migration_0007_question_variants(db: "Database") -> None:
+        # Keep task history when a project is deleted. Visibility requires a live project.
+        db.conn.execute("""CREATE TABLE IF NOT EXISTS question_variant_jobs (
+            job_id TEXT PRIMARY KEY, created_by INTEGER NOT NULL,
+            project_id TEXT, question_id TEXT, parent_job_id TEXT,
+            source_kind TEXT NOT NULL, request_id TEXT NOT NULL, input_hash TEXT NOT NULL,
+            payload_json TEXT NOT NULL, config_json TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'queued', stage TEXT NOT NULL DEFAULT 'queued',
+            execution_no INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0,
+            outcome TEXT, issues_json TEXT NOT NULL DEFAULT '[]',
+            created_at TEXT NOT NULL, updated_at TEXT NOT NULL, finished_at TEXT,
+            UNIQUE(created_by, request_id))""")
+        db.conn.execute("""CREATE INDEX IF NOT EXISTS idx_variant_owner
+            ON question_variant_jobs(created_by, created_at)""")
+        db.conn.execute("""CREATE INDEX IF NOT EXISTS idx_variant_question
+            ON question_variant_jobs(project_id, question_id, created_at)""")
+        db.conn.execute("""CREATE INDEX IF NOT EXISTS idx_variant_queue
+            ON question_variant_jobs(status, created_at)""")
+
+    _DEFAULT_MIGRATIONS.append(_migration_0007_question_variants)
+
     def _run_migrations(self) -> None:
         """Apply pending schema migrations in order, advancing schema_version.
 

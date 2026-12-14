@@ -18,7 +18,10 @@ from backend.application.student_state_service import StudentStateService, Stude
 from backend.application.workflows import AnalysisWorkflow
 from backend.application.exam_generation_service import ExamGenerationService
 from backend.application.paper_generation_service import PaperGenerationService
+from backend.application.question_variant_service import QuestionVariantService
 from backend.application.group_portrait_service import GroupPortraitService
+from backend.infrastructure.ai.q2q import VariantEngine
+from backend.infrastructure.repositories.variants import VariantRepository
 from backend.infrastructure.repositories.generation import GenerationRepository
 from backend.infrastructure.repositories.learning_portraits import LearningPortraitRepository
 from backend.config import AppSettings
@@ -65,6 +68,7 @@ class AppContext:
     paper_generation_service: PaperGenerationService | None = None
     group_portrait_service: GroupPortraitService | None = None
     evidence_port: LearningPortraitRepository | None = None
+    question_variant_service: QuestionVariantService | None = None
 
     # ------------------------------------------------------------------
     # Assembly is split into three phases so each method stays small and
@@ -106,6 +110,7 @@ class AppContext:
             "paper_repo": PaperRepository(db),
             "batch_repo": BatchRepository(db),
             "generation_repo": GenerationRepository(db),
+            "variant_repo": VariantRepository(db),
             "portrait_repo": LearningPortraitRepository(db),
         }
 
@@ -215,8 +220,13 @@ class AppContext:
             state_service=services["state_service"], exam_generation_service=exam_generation_service,
             audit=services["audit_service"],
         )
+        question_variant_service = QuestionVariantService(
+            repo=infra["variant_repo"], storage=infra["storage"], audit=services["audit_service"],
+            engine=VariantEngine(config_path=settings.llm_config_path),
+        )
         worker = JobWorker(
             analysis_service=analysis_service, generation_service=paper_generation_service,
+            variant_service=question_variant_service,
             poll_sec=settings.worker_poll_sec, concurrency=settings.worker_concurrency,
         )
         group_portrait_service = GroupPortraitService(
@@ -232,6 +242,7 @@ class AppContext:
             "worker": worker,
             "exam_generation_service": exam_generation_service,
             "paper_generation_service": paper_generation_service,
+            "question_variant_service": question_variant_service,
             "group_portrait_service": group_portrait_service,
         }
 
@@ -263,6 +274,7 @@ class AppContext:
             batch_service=app["batch_service"],
             project_command_service=app["project_command_service"],
             paper_generation_service=app["paper_generation_service"],
+            question_variant_service=app["question_variant_service"],
             group_portrait_service=app["group_portrait_service"],
             evidence_port=infra["portrait_repo"],
         )
