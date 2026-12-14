@@ -1,0 +1,231 @@
+import io
+import json
+from types import SimpleNamespace
+from zipfile import ZipFile
+
+import pytest
+
+from backend.infrastructure.ai.q2q import VariantEngine
+
+
+def question(stem):
+    return {"type": "解答题", "stem": stem, "options": [], "subquestions": []}
+
+
+SOURCE = {
+    "question_count": 1, "number": "1", "question": question("计算 3x + 2x"),
+    "original_answer": None, "figure_refs": [], "requires_unreadable_figure": False, "issues": [],
+}
+SOLUTION = {"steps": ["合并同类项"], "answers": ["6y"], "selected_options": [], "polynomial_answers": ["6*y"]}
+PROFILE = {
+    "points": [{"topic_id": "A1-2", "key_point": "整式的加减（合并同类项、去括号）",
+                "role": "primary", "evidence": "合并同类项"}],
+    "solution_outline": "合并同类项", "mathematical_relations": [], "difficulty_basis": "一步", "issues": [],
+}
+CANDIDATE = {
+    "retained_task": "合并同类项", "scenario_difference": "变为应用题",
+    "question": question("两根绳长分别为 4y 和 2y，求总长。"), "solution": SOLUTION,
+    "polynomial_steps": ["4*y+2*y=6*y"],
+}
+RESPONSES = {
+    "extract_question": SOURCE,
+    "select_topics": {"topic_ids": ["A1-2"], "issues": []},
+    "match_key_points": PROFILE,
+    "generate_question": CANDIDATE,
+    "solve_independently": {
+        "solution": SOLUTION, "polynomial_problem": {"unknowns": [], "givens": [], "targets": ["4*y+2*y"]},
+        "invalid_question": False, "issues": [],
+    },
+    "audit_candidate": {
+        "answers_equivalent": True, "solution_valid": True, "scenario_changed": True,
+        "conditions_complete": True, "demand_preserved": True, "issues": [], "uncertainties": [],
+    },
+}
+
+
+@pytest.fixture
+def engine(tmp_path, monkeypatch):
+    from backend.infrastructure.ai.q2q import pipeline
+    monkeypatch.setenv("DEMO_MOCK_MODE", "false")
+    monkeypatch.setenv("Q2Q_TEXT_PROFILE", "openai_text_deepseek_v4_pro")
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "not-a-real-credential")
+    monkeypatch.setenv("MINERU_API_KEY", "fake-mineru-key")
+    monkeypatch.setenv("LLM_CONFIG_PATH", "llm_config.json")
+    calls, stages, responses = [], [], RESPONSES.copy()
+
+    def create(**kwargs):
+        payload = json.loads(kwargs["messages"][-1]["content"])
+        calls.append(payload)
+        response = responses[payload["task"]]
+        content = response(payload) if callable(response) else response
+        choice = SimpleNamespace(message=SimpleNamespace(content=json.dumps(content)), finish_reason="stop")
+        return SimpleNamespace(choices=[choice])
+
+    class Client:
+        def __init__(self, **kwargs):
+            self.chat = SimpleNamespace(completions=SimpleNamespace(create=create))
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+    monkeypatch.setattr(pipeline, "OpenAI", Client)
+    api = VariantEngine()
+    config = api.snapshot()
+    assert "not-a-real-credential" not in json.dumps(config)
+    assert "fake-mineru-key" not in json.dumps(config)
+
+    def run(source=SOURCE, image=None):
+        return api.run(source=source, image=image, output=tmp_path, config=config,
+                       progress=lambda stage, index: stages.append((stage, index)))
+
+    return SimpleNamespace(run=run, calls=calls, stages=stages, responses=responses, config=config)
+
+
+def test_project_question_blind_verification_and_export(engine, tmp_path, monkeypatch):
+    monkeypatch.delenv("MINERU_API_KEY")
+    result = engine.run()
+    assert result["status"] == "passed"
+    assert result["verification"]["math_check"]["status"] == "verified"
+    assert len(engine.calls) == 7
+    assert engine.calls[3]["inputs"] == {"question": CANDIDATE["question"]}
+    assert ("verify", 1) in engine.stages
+    assert result["attempt_summaries"] == [{"attempt": 1, "status": "passed", "issues": []}]
+    assert "6y" in (tmp_path / "result.md").read_text(encoding="utf-8")
+
+
+def test_polynomial_failure_limited_to_three_attempts(engine, tmp_path):
+    engine.responses["generate_question"] = dict(CANDIDATE, polynomial_steps=["4*y+2*y=7*y"])
+    result = engine.run()
+    assert result["status"] == "verification_failed"
+    assert result["attempts"] == result["candidate_attempt"] == 3
+    assert result["verification"]["math_check"]["status"] == "error"
+    assert not (tmp_path / "result.md").exists()
+    assert len(list(tmp_path.glob("attempt-*/verification.json"))) == 3
+
+
+def test_correction_and_early_success(engine):
+    def generate(payload):
+        if "required_corrections" in payload["inputs"]:
+            return CANDIDATE
+        return dict(CANDIDATE, polynomial_steps=[])
+
+    engine.responses["generate_question"] = generate
+    result = engine.run()
+    assert result["status"] == "passed"
+    assert result["attempts"] == 2
+
+
+def test_interrupted_second_verification_never_reuses_previous_report(engine, tmp_path):
+    def audit(_):
+        if sum(c["task"] == "audit_candidate" for c in engine.calls) > 1:
+            raise RuntimeError("sensitive provider error")
+        return dict(RESPONSES["audit_candidate"], scenario_changed=False)
+
+    engine.responses["audit_candidate"] = audit
+    result = engine.run()
+    assert result["status"] == "error"
+    assert result["candidate_attempt"] == 2
+    assert result["verification"] is None
+    assert "sensitive" not in json.dumps(result)
+    assert not (tmp_path / "result.md").exists()
+
+
+def test_image_with_multiple_questions_needs_review(engine, tmp_path, monkeypatch):
+    from mineru_client import MinerUStandardClient
+    engine.responses["extract_question"] = dict(SOURCE, question_count=2, question=None)
+    archive = io.BytesIO()
+    with ZipFile(archive, "w") as bundle:
+        bundle.writestr("paper/full.md", "第一题 ![](images/1.png) 第二题")
+        bundle.writestr("../../unsafe.png", b"unexpected")
+    monkeypatch.setattr(MinerUStandardClient, "run_file_archive",
+                        lambda self, path: ({"batch_id": "test"}, archive.getvalue()))
+    result = engine.run(source=None, image=tmp_path / "image.jpg")
+    assert result["status"] == "needs_review"
+    assert result["candidate_attempt"] is None
+    assert len(engine.calls) == 1
+    assert engine.calls[0]["inputs"]["figure_references"] == ["images/1.png"]
+
+
+def test_changed_knowledge_aborts_before_model(engine):
+    engine.config["knowledge_sha256"] = "outdated"
+    assert engine.run()["status"] == "error"
+    assert not engine.calls
+
+
+def test_project_review_does_not_require_credentials(engine, monkeypatch):
+    monkeypatch.delenv("DEEPSEEK_API_KEY")
+    result = engine.run(source=dict(SOURCE, requires_unreadable_figure=True))
+    assert result["status"] == "needs_review"
+    assert not engine.calls
+
+
+def test_missing_credential_is_actionable_and_safe(engine, monkeypatch):
+    monkeypatch.delenv("DEEPSEEK_API_KEY")
+    result = engine.run()
+    assert result["status"] == "error"
+    assert "Q2Q_TEXT_PROFILE" in result["issues"][0]
+    assert not engine.calls
+
+
+def test_reject_missing_secondary_point(engine):
+    secondary = dict(PROFILE["points"][0], key_point="单项式的概念（系数、次数）", role="essential_secondary")
+
+    def analyze(payload):
+        if payload["inputs"]["question"] == SOURCE["question"]:
+            return dict(PROFILE, points=PROFILE["points"] + [secondary])
+        return PROFILE
+
+    engine.responses["match_key_points"] = analyze
+    result = engine.run()
+    assert result["status"] == "verification_failed"
+    assert any("必需次考点" in text for text in result["issues"])
+
+
+def test_uncertain_audit_stops_without_regeneration(engine):
+    engine.responses["audit_candidate"] = dict(RESPONSES["audit_candidate"], uncertainties=["图形不确定"])
+    result = engine.run()
+    assert result["status"] == "needs_review"
+    assert result["issues"] == ["图形不确定"]
+    assert result["attempts"] == 1
+
+
+def test_reject_blank_solution_even_if_audit_would_pass(engine):
+    engine.responses["generate_question"] = dict(CANDIDATE, solution=dict(SOLUTION, answers=["  "]))
+    assert engine.run()["status"] == "error"
+
+
+def test_image_ocr_full_flow_enables_math_options(engine, tmp_path, monkeypatch):
+    import requests
+
+    image = tmp_path / "image.png"
+    image.write_bytes(b"input")
+    archive = io.BytesIO()
+    with ZipFile(archive, "w") as bundle:
+        bundle.writestr("full.md", "计算 3x + 2x")
+    requests_seen = []
+
+    def request(self, method, url, **kwargs):
+        requests_seen.append(url)
+        if url.endswith("/file-urls/batch"):
+            assert kwargs["json"]["files"][0]["is_ocr"] is True
+            assert kwargs["json"]["enable_formula"] is True
+            data = {"batch_id": "test", "file_urls": ["upload"]}
+        elif url == "upload":
+            assert kwargs["data"].read() == b"input"
+            return SimpleNamespace(status_code=200)
+        elif url.endswith("/extract-results/batch/test"):
+            data = {"extract_result": [{"state": "done", "full_zip_url": "zip"}]}
+        elif url == "zip":
+            return SimpleNamespace(status_code=200, content=archive.getvalue())
+        else:
+            raise AssertionError(url)
+        return SimpleNamespace(status_code=200, json=lambda: {"code": 0, "data": data})
+
+    monkeypatch.setattr(requests.Session, "request", request)
+    result = engine.run(source=None, image=image)
+    assert result["status"] == "passed", (result["issues"], requests_seen)
+    assert len(engine.calls) == 8
+    assert result["source"] == SOURCE
