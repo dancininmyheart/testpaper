@@ -5,6 +5,8 @@ import { getProject, getProjectReview, getMineruReview, approveQuestions, getPro
 import Button from "../components/ui/Button";
 import Badge from "../components/ui/Badge";
 import MathText from "../components/MathText";
+import { ProjectVariant } from "../components/variants/VariantControls";
+import { canStartVariant } from "../api/questionVariants";
 
 function ProjectFileImage({
   projectId,
@@ -140,9 +142,9 @@ export default function QuestionReview() {
   }
 
   return (
-    <div className="flex gap-0 h-[calc(100vh-100px)] -mx-6 bg-slate-50/50">
+    <div className="flex flex-col lg:flex-row lg:h-[calc(100vh-100px)] lg:-mx-6 bg-slate-50/50">
       {/* 左侧栏：试题快速导航 */}
-      <div className="w-64 flex-shrink-0 border-r border-slate-200/80 overflow-auto bg-white flex flex-col shadow-[1px_0_5px_rgba(0,0,0,0.02)]">
+      <div className="lg:w-56 xl:w-64 max-lg:max-h-56 flex-shrink-0 border-r border-slate-200/80 overflow-auto bg-white flex flex-col shadow-[1px_0_5px_rgba(0,0,0,0.02)]">
         <div className="p-4 border-b border-slate-100 sticky top-0 bg-white z-10">
           <Link to={`/projects/${id}`} className="inline-flex h-9 items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 text-sm font-semibold text-slate-700 shadow-sm transition-colors hover:border-primary/30 hover:bg-primary/5 hover:text-primary mb-3">
             <ArrowLeft className="w-4 h-4" /> 返回项目
@@ -197,7 +199,7 @@ export default function QuestionReview() {
       </div>
 
       {/* 中间栏：试卷图片区域 (防眩光、电影级视效) */}
-      <div className="flex-1 border-r border-slate-200/80 bg-slate-900/95 flex items-center justify-center p-6 overflow-auto relative group/canvas shadow-[inset_0_2px_12px_rgba(0,0,0,0.15)]">
+      <div className="lg:flex-1 max-lg:max-h-56 border-r border-slate-200/80 bg-slate-900/95 flex items-center justify-center p-6 overflow-auto relative group/canvas shadow-[inset_0_2px_12px_rgba(0,0,0,0.15)]">
         <div className="absolute inset-0 bg-[radial-gradient(#1e293b_1px,transparent_1px)] [background-size:16px_16px] opacity-30 pointer-events-none"></div>
         {pageFileId ? (
           <div className="relative max-w-full transition-transform duration-300">
@@ -220,7 +222,7 @@ export default function QuestionReview() {
       </div>
 
       {/* 右侧栏：试题详情与编辑区 (高精排版、色卡答案) */}
-      <div className="w-[480px] flex-shrink-0 overflow-auto bg-white p-6 flex flex-col shadow-[-2px_0_12px_rgba(0,0,0,0.01)] border-l border-slate-200/80">
+      <div className="lg:w-96 xl:w-[480px] flex-shrink-0 overflow-auto bg-white p-4 lg:p-6 flex flex-col shadow-[-2px_0_12px_rgba(0,0,0,0.01)] border-l border-slate-200/80">
         {current ? (
           <div className="flex flex-col h-full justify-between">
             <div className="space-y-5 flex-1 overflow-y-auto pb-4">
@@ -307,6 +309,10 @@ export default function QuestionReview() {
                     </div>
                   </div>
                 </div>
+              )}
+
+              {id && project && current.question_id != null && canStartVariant(project.status) && (
+                <ProjectVariant key={String(current.question_id) + String(current.source_hash)} projectId={id} question={current} />
               )}
 
               {/* 参考答案分类色卡 */}

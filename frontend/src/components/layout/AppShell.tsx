@@ -1,10 +1,11 @@
 import { NavLink, Outlet, useNavigate } from "react-router-dom";
-import { Users, LayoutDashboard, FolderOpen, ClipboardList, LogOut } from "lucide-react";
+import { Users, LayoutDashboard, FolderOpen, ClipboardList, LogOut, CopyPlus } from "lucide-react";
 import { useAuthStore } from "../../stores/authStore";
 
 const NAV_ITEMS = [
   { to: "/", label: "工作台", icon: LayoutDashboard },
   { to: "/projects", label: "项目", icon: FolderOpen },
+  { to: "/question-variants", label: "以题生题", icon: CopyPlus },
   { to: "/students", label: "学生管理", icon: Users },
   { to: "/tasks", label: "任务", icon: ClipboardList },
 ];
@@ -23,12 +24,12 @@ export default function AppShell() {
   };
 
   return (
-    <div className="flex h-screen bg-[#f8fafc]">
+    <div className="flex flex-col md:flex-row h-screen bg-[#f8fafc]">
       {/* Sidebar */}
-      <aside className="w-[240px] flex-shrink-0 bg-white border-r border-slate-100 flex flex-col p-5 justify-between shadow-premium">
-        <div>
+      <aside className="md:w-[240px] flex-shrink-0 bg-white border-r border-slate-100 flex md:flex-col p-1 md:p-5 justify-between shadow-premium">
+        <div className="max-md:flex-1">
           {/* Logo */}
-          <div className="flex items-center gap-3 mb-8 px-2.5">
+          <div className="hidden md:flex items-center gap-3 mb-8 px-2.5">
             <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-primary to-purple-600 flex items-center justify-center shadow-lg shadow-indigo-200">
               <span className="text-white font-extrabold text-sm tracking-wider">P</span>
             </div>
@@ -39,7 +40,7 @@ export default function AppShell() {
           </div>
 
           {/* Nav Items */}
-          <nav className="flex flex-col gap-1.5">
+          <nav className="flex justify-evenly md:flex-col md:gap-1.5">
             {NAV_ITEMS.map((item) => {
               const Icon = item.icon;
               return (
@@ -48,7 +49,7 @@ export default function AppShell() {
                   to={item.to}
                   end={item.to === "/"}
                   className={({ isActive }) =>
-                    `flex items-center gap-3 px-3 py-3 rounded-btn text-sm font-semibold transition-all duration-200 group ${
+                    `flex flex-col md:flex-row items-center gap-1 md:gap-3 px-1 md:px-3 py-2 md:py-3 rounded-btn text-xs md:text-sm font-semibold transition-all duration-200 group ${
                       isActive
                         ? "bg-primary text-white shadow-md shadow-indigo-100"
                         : "text-slate-500 hover:text-slate-800 hover:bg-slate-50"
@@ -68,9 +69,9 @@ export default function AppShell() {
         </div>
 
         {/* User Card */}
-        <div className="border-t border-slate-100 pt-4 mt-auto">
+        <div className="md:border-t border-slate-100 md:pt-4 md:mt-auto self-center md:self-stretch">
           <div className="flex items-center justify-between p-2 rounded-btn hover:bg-slate-50 transition-colors">
-            <div className="flex items-center gap-3 min-w-0">
+            <div className="hidden md:flex items-center gap-3 min-w-0">
               <div className="w-8 h-8 rounded-full bg-gradient-to-br from-indigo-100 to-purple-100 flex items-center justify-center text-primary text-xs font-bold font-mono">
                 {initials}
               </div>
@@ -93,7 +94,7 @@ export default function AppShell() {
 
       {/* Main Content Area */}
       <main className="flex-1 overflow-auto bg-[#f8fafc]/50 relative">
-        <div className="w-full max-w-6xl p-8 mx-auto">
+        <div className="w-full max-w-6xl p-3 md:p-8 mx-auto">
           <Outlet />
         </div>
       </main>

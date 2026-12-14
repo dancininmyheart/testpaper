@@ -7,6 +7,7 @@ import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 import { getProject, uploadProjectFiles, uploadAnswerKeyFiles, triggerExtraction, generateReferenceAnswers, analyzeAnswerSheet, listProjectStudentRuns, mineruParse, mineruLlmParse, mineruTagKnowledge, mineruVlmMatch, mineruSave, generateSimilarPaper, downloadGeneratedPaper, fetchGeneratedPaperContent, downloadGeneratedPaperPdf, resetProjectToReady, type ModelProfiles } from "../api/projects";
 import { listStudents } from "../api/students";
+import { canStartVariant } from "../api/questionVariants";
 import Badge from "../components/ui/Badge";
 import Button from "../components/ui/Button";
 import PhaseCard from "../components/project/PhaseCard";
@@ -429,6 +430,11 @@ export default function ProjectWorkspace() {
               <>
                 <span>·</span>
                 <span>试题: {project.question_count} 题</span>
+                {canStartVariant(project.status) && (
+                  <Link to={`/projects/${id}/review`} className="inline-flex items-center gap-1 text-primary hover:underline">
+                    <Sparkles className="w-3.5 h-3.5" />以题生题
+                  </Link>
+                )}
               </>
             )}
             {project.student_count > 0 && (

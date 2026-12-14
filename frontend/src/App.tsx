@@ -9,6 +9,8 @@ import ProjectList from "./pages/ProjectList";
 import ProjectCreate from "./pages/ProjectCreate";
 import ProjectWorkspace from "./pages/ProjectWorkspace";
 import QuestionReview from "./pages/QuestionReview";
+import QuestionVariants from "./pages/QuestionVariants";
+import QuestionVariantDetail from "./pages/QuestionVariantDetail";
 import AnswerReview from "./pages/AnswerReview";
 import ScoreReview from "./pages/ScoreReview";
 import TaskCenter from "./pages/TaskCenter";
@@ -47,6 +49,8 @@ function AppRoutes() {
         <Route path="projects/new" element={<ProjectCreate />} />
         <Route path="projects/:id" element={<ProjectWorkspace />} />
         <Route path="projects/:id/review" element={<QuestionReview />} />
+        <Route path="question-variants" element={<QuestionVariants />} />
+        <Route path="question-variants/:jobId" element={<QuestionVariantDetail />} />
         <Route path="projects/:id/answers" element={<AnswerReview />} />
         <Route path="projects/:id/scoring" element={<ScoreReview />} />
         <Route path="projects/:id/scoring/:jobId" element={<ScoreReview />} />
