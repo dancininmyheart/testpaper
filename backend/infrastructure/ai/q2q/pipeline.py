@@ -129,6 +129,7 @@ def run_variant(engine: VariantEngine, source, image, output, config, progress, 
                 ocr = read_image(image, engine.config_path, config["mineru_profile"], output)
                 stage("parse")
                 original = ParserAgent(client, profile, PROMPTS).run(ocr)
+                result["warnings"] = original.warnings
                 result["source"] = _write(output / "source.json", original)
                 if problems := _issues(original):
                     return finish("needs_review", problems)

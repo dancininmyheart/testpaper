@@ -85,6 +85,12 @@ export default function VariantReport({ job }: { job: VariantDetail }) {
           <h2 className="font-bold text-base">原题</h2>
           {job.image_url && <SourceImage jobId={job.job_id} />}
           {result?.source?.question && <Question question={result.source.question} />}
+          {!!result?.warnings?.length && <details className="text-sm text-slate-600">
+            <summary className="cursor-pointer">已自动处理的识别提示</summary>
+            <ul className="mt-2 list-disc pl-5 space-y-1">
+              {result.warnings.map((text, i) => <li key={i}><MathText text={text} /></li>)}
+            </ul>
+          </details>}
           {figures.map((_, i) => <SourceImage key={i} jobId={job.job_id} index={i} />)}
           <FigureCheck job={job} />
           {result?.knowledge && <Points profile={result.knowledge} />}

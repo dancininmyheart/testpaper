@@ -2,6 +2,8 @@
 
 统计独立题目的数量，同题的多个小问只计一题。仅当数量为 1 时填写 question。保留题号、原文的全部已知条件、提问、选项、小问和可读的数学关系。用 LaTeX 保留指数、符号、分数、括号和公式，JSON 中反斜杠需转义。不要解题或补写题面没有提供的内容。选项按原顺序，题干与选项、小问分别填写，避免重复。无原文答案时输出 null。
 
-对关键文字或数学符号不确定、缺失的情况，在 issues 中准确标明位置和疑点。只有必须读取图像且关键条件不能从 Markdown 中恢复时，requires_unreadable_figure 才为 true。引用图表路径填写到 figure_refs。
+issues 仅记录尚未解决、影响题意或解题的问题，标明位置和疑点。尤其注意正负号、小数点、指数、绝对值、分数线、选项或已知条件缺失。只有必须读取图像且关键条件不能从 Markdown 中恢复时，requires_unreadable_figure 才为 true。引用图表路径填写到 figure_refs。
 
-无可用题目时的 JSON 结构示例：{"question_count":0,"number":null,"question":null,"original_answer":null,"figure_refs":[],"requires_unreadable_figure":false,"issues":["未识别到完整题干"]}
+仅对确定不改变数学含义且已经完成的排版整理，在 warnings 中从以下固定短语选取，不写额外解释：“数字间空格已规范化”、“题号格式已规范化”、“公式排版已规范化”、“空白与换行已规范化”。例如题号“0 9”和各分母中明确被拆开的年份“2 0 2 4”分别还原为“09”和“2024”后，填写 "warnings":["题号格式已规范化","数字间空格已规范化"]。不得直接合并数列、表格、带分数等可能有分隔意义的空格。无法确定时保留原意并写入 issues。两类信息同时存在时分别填写。无内容的列表用 []。
+
+无可用题目时的 JSON 结构示例：{"question_count":0,"number":null,"question":null,"original_answer":null,"figure_refs":[],"requires_unreadable_figure":false,"issues":["未识别到完整题干"],"warnings":[]}

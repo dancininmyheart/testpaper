@@ -113,6 +113,34 @@ test("figure checks keep diagrams visible during review and distinguish the thre
   assert.match(review, /补充缺失的图形条件/);
 });
 
+test("resolved OCR warnings stay collapsed under the source and separate from blocking issues", async (t) => {
+  const app = await createTestApp(t);
+  const { default: Detail } = await app.load("/src/pages/QuestionVariantDetail.tsx");
+  const original = { type: "填空题", stem: "化简 1/2024", options: [], subquestions: [] };
+  const view = (warnings, issues = []) => render(Detail, "/question-variants/:jobId", "/question-variants/v", [
+    [["question-variant", "v"], {
+      job_id: "v", source_kind: "image", status: "succeeded", issues,
+      outcome: issues.length ? "needs_review" : "passed", can_export: !issues.length,
+      result: { source: { question: original }, warnings,
+        question: issues.length ? null : { ...original, stem: "化简 1/2025" } },
+    }],
+  ]);
+  const warnings = ["已将 2 0 2 4 合并为 2024", "题号已恢复为 09"];
+  const passed = view(warnings);
+  assert.match(passed, /验题通过.*导出 Markdown/s);
+  assert.match(passed, /化简 1\/2024.*已自动处理的识别提示.*化简 1\/2025/s);
+  const details = passed.match(/<details[^>]*><summary[^>]*>已自动处理的识别提示.*?<\/details>/s)?.[0];
+  assert.ok(details);
+  assert.doesNotMatch(details, /<details[^>]*\bopen\b/);
+  for (const warning of warnings) assert.ok(details.includes(warning));
+  assert.doesNotMatch(passed, /待复核|已将.*<\/header>/s);
+  const review = view(warnings, ["无法确认分母符号"]);
+  assert.match(review, /待复核.*无法确认分母符号.*<\/header>.*已自动处理的识别提示/s);
+  assert.doesNotMatch(review, /导出 Markdown/);
+  assert.doesNotMatch(view([]), /已自动处理的识别提示/);
+  assert.doesNotMatch(view(undefined), /已自动处理的识别提示/);
+});
+
 test("verify outcome and server permission before exporting even when a candidate exists", async (t) => {
   const app = await createTestApp(t);
   const { default: Detail } = await app.load("/src/pages/QuestionVariantDetail.tsx");

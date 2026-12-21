@@ -9,18 +9,18 @@ from pydantic import StrictBool
 from backend.infrastructure.ai.profiles import load_ai_profile
 
 from .. import PROMPTS
-from ..models import Data, NonEmptyText, Question
+from ..models import Data, IssueList, NonEmptyText, Question, is_placeholder
 from .base import BaseAgent
 
 
 class TextCheck(Data):
     sufficient: StrictBool
-    missing: list[NonEmptyText]
+    missing: IssueList
 
 
 class FigureEvidence(Data):
     conditions: list[NonEmptyText]
-    issues: list[NonEmptyText]
+    issues: IssueList
 
 
 class FigureCheck(FigureEvidence):
@@ -58,7 +58,7 @@ class FigureAgent(BaseAgent):
             vision = FigureAgent(client, profile, PROMPTS)
             evidence = vision._ask("read_figure_conditions", {**inputs, "missing": text.missing},
                                    FigureEvidence, images=urls)
-        if evidence.issues or not evidence.conditions:
+        if evidence.issues or not evidence.conditions or any(map(is_placeholder, evidence.conditions)):
             return review("关联图片缺少清晰、完整或与题目一致的图形条件。")
         if any(re.search(r"目测|猜测|推测|疑似|可能是|可能为|不确定|无法辨认", item) for item in evidence.conditions):
             return review("图片中的标注无法可靠确认，不能将估计值作为已知条件。")

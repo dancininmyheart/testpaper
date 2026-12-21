@@ -1,8 +1,20 @@
 from typing import Annotated, List, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
 NonEmptyText = Annotated[str, Field(min_length=1)]
+
+
+def is_placeholder(item: str) -> bool:
+    # Some providers fill an empty list with a literal negative response.
+    return not item or item.rstrip("。.") in {"无", "无异常", "无问题", "无疑点"}
+
+
+def _reported_issues(items: list[str]) -> list[str]:
+    return list(dict.fromkeys(item for item in items if not is_placeholder(item)))
+
+
+IssueList = Annotated[List[str], AfterValidator(_reported_issues)]
 
 
 class Data(BaseModel):
@@ -32,12 +44,12 @@ class SourceQuestion(Data):
     original_answer: Optional[str]
     figure_refs: List[str]
     requires_unreadable_figure: bool
-    issues: List[str]
+    issues: IssueList
 
 
 class TopicSelection(Data):
     topic_ids: List[str]
-    issues: List[str]
+    issues: IssueList
 
 
 class KnowledgePoint(Data):
@@ -52,7 +64,7 @@ class KnowledgeProfile(Data):
     solution_outline: str
     mathematical_relations: List[str]
     difficulty_basis: str
-    issues: List[str]
+    issues: IssueList
 
 
 class Solution(Data):
@@ -80,7 +92,7 @@ class IndependentSolution(Data):
     solution: Optional[Solution]
     polynomial_problem: Optional[PolynomialProblem]
     invalid_question: bool
-    issues: List[str]
+    issues: IssueList
 
 
 class Audit(Data):
@@ -89,8 +101,8 @@ class Audit(Data):
     scenario_changed: bool
     conditions_complete: bool
     demand_preserved: bool
-    issues: List[str]
-    uncertainties: List[str]
+    issues: IssueList
+    uncertainties: IssueList
 
 
 class MathCheck(Data):

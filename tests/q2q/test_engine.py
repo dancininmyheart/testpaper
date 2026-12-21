@@ -109,6 +109,13 @@ def test_decoration_never_requires_vision_or_rewrites_source(engine, monkeypatch
     assert not engine.vision
 
 
+def test_figure_no_missing_conditions_placeholder_does_not_require_vision(engine):
+    engine.responses["check_figure_text"] = {"sufficient": True, "missing": ["无"]}
+    source = dict(DIAGRAM, question=question("如图，两根绳长分别为 3x 和 2x，求总长。"))
+    result = engine.run(source, figure_urls=[FIGURE])
+    assert result["status"] == "passed" and not engine.vision
+
+
 def test_figure_hint_without_unreadable_flag_or_attachment_checks_text_first(engine):
     engine.responses["check_figure_text"] = {"sufficient": True, "missing": []}
     result = engine.run(dict(SOURCE, figure_refs=["marker"]))
@@ -164,6 +171,7 @@ def test_unconfigured_vision_profile_keeps_question_for_review(engine, monkeypat
 @pytest.mark.parametrize("reply", [
     {"conditions": ["长度可能为 3x"], "issues": ["第二根无法辨认"]},
     {"conditions": ["目测两根绳长均为 3x"], "issues": []},
+    {"conditions": ["无"], "issues": ["无"]},
     {"conditions": [], "issues": []},
     {"conditions": [FIGURE], "issues": []},
 ])
@@ -241,6 +249,83 @@ def test_image_with_multiple_questions_needs_review(engine, tmp_path, monkeypatc
     assert result["candidate_attempt"] is None
     assert len(engine.calls) == 1
     assert engine.calls[0]["inputs"]["figure_references"] == ["images/1.png"]
+
+
+SPACING_NOTE = ('Markdown 中的数字被空格拆分（如“2 0 2 4”），已按连续数字“2024”等处理；'
+                '题号中的“0 9”已按“09”处理。')
+
+
+@pytest.fixture
+def run_ocr(engine, tmp_path, monkeypatch):
+    from backend.infrastructure.ai.q2q import pipeline
+    from backend.infrastructure.ai.q2q.models import OcrResult
+
+    ocr = OcrResult(batch_id="spacing", markdown="0 9. 化简 1/2 0 2 4 - 1/2 0 2 3", figures=[])
+    monkeypatch.setattr(pipeline, "read_image", lambda *args: ocr)
+
+    def run(**fields):
+        parsed = dict(SOURCE, number="09", question=question("化简 1/2024 - 1/2023"))
+        engine.responses["extract_question"] = dict(parsed, **fields)
+        return engine.run(source=None, image=tmp_path / "question.png")
+    return run
+
+
+def test_ocr_resolved_spacing_reaches_generation_and_verification(run_ocr, engine):
+    result = run_ocr(issues=[SPACING_NOTE])
+    assert result["status"] == "passed"
+    assert result["attempts"] == 1 and ("verify", 1) in engine.stages
+    assert result["issues"] == result["source"]["issues"] == []
+    assert result["warnings"] == [SPACING_NOTE]
+    assert engine.calls[1]["inputs"]["question"]["stem"] == "化简 1/2024 - 1/2023"
+
+
+def test_ocr_warnings_are_optional_and_separate_from_review(run_ocr):
+    result = run_ocr(warnings=["公式排版已规范化", "公式排版已规范化"], issues=["分母符号无法辨认"])
+    assert result["status"] == "needs_review" and result["attempts"] == 0
+    assert result["warnings"] == ["公式排版已规范化"]
+    assert result["issues"] == ["分母符号无法辨认"]
+
+
+@pytest.mark.parametrize("problem", [
+    SPACING_NOTE + "但负号不确定", SPACING_NOTE.replace("“2024”", "“2021”"),
+    "数字已处理，可能缺少小数点", "无法确认是否为带分数",
+])
+def test_ocr_ambiguous_or_modified_digits_still_block(run_ocr, problem):
+    result = run_ocr(issues=[problem])
+    assert result["status"] == "needs_review" and result["attempts"] == 0
+    assert result["issues"] == [problem]
+
+
+def test_ocr_unknown_warning_is_not_silently_accepted(run_ocr):
+    result = run_ocr(warnings=["正负号不确定"])
+    assert result["status"] == "needs_review" and result["issues"] == ["正负号不确定"]
+
+
+def test_ocr_spacing_note_must_match_complete_number(run_ocr):
+    result = run_ocr(question=question("化简 1/12024"), issues=[SPACING_NOTE])
+    assert result["status"] == "needs_review"
+
+
+def test_ocr_mixed_notes_only_keep_real_uncertainty_at_top(run_ocr):
+    result = run_ocr(issues=["无", SPACING_NOTE, "第二项运算符不清楚", "无疑点"])
+    assert result["status"] == "needs_review" and result["attempts"] == 0
+    assert result["issues"] == ["第二项运算符不清楚"]
+    assert result["warnings"] == [SPACING_NOTE]
+
+
+def test_ocr_resolved_warning_never_bypasses_figure_check(run_ocr):
+    result = run_ocr(issues=[SPACING_NOTE], requires_unreadable_figure=True)
+    assert result["status"] == "needs_review" and result["attempts"] == 0
+    assert len(result["issues"]) == 1 and "图形条件" in result["issues"][0]
+
+
+def test_empty_issue_placeholders_do_not_force_review_or_retries(engine, run_ocr):
+    for task in ("select_topics", "match_key_points", "solve_independently", "audit_candidate"):
+        engine.responses[task] = dict(RESPONSES[task], issues=[" ", "无"])
+    engine.responses["audit_candidate"]["uncertainties"] = ["无疑点"]
+    result = run_ocr(issues=["无问题"], warnings=["题号格式已规范化", "数字间空格已规范化"])
+    assert result["status"] == "passed" and result["attempts"] == 1
+    assert result["warnings"] == ["题号格式已规范化", "数字间空格已规范化"]
 
 
 def test_changed_knowledge_aborts_before_model(engine):

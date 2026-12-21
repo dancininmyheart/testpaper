@@ -39,6 +39,7 @@ export interface VariantDetail extends VariantJob {
   project_figure_urls?: string[];
   can_revise: boolean;
   result: {
+    warnings?: string[];
     figure_check?: {
       status: "text_sufficient" | "supplemented" | "needs_review";
       conditions: string[];
