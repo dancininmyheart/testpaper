@@ -8,10 +8,23 @@ from sympy.solvers.solveset import NonlinearError
 from .models import GeneratedQuestion, MathCheck, PolynomialProblem, Solution
 
 
+def _explicit_coefficient(match: re.Match) -> str:
+    # A denominator or exponent followed by a letter has ambiguous grouping.
+    prefix = match.string[:match.start()].rstrip(" \t+-")
+    if prefix.endswith(("/", "^", "**", ".")):
+        raise ValueError("分母或指数相邻的乘法请用括号和乘号明确表示")
+    return match.group() + "*"
+
+
 def expression(text: str) -> Expr:
     """Read bounded polynomial notation without evaluating Python code."""
     if len(text) > 240 or not re.fullmatch(r"[A-Za-z0-9\t +*/^().-]+", text):
         raise ValueError("表达式超出支持范围")
+    if re.search(r"\b0[xXbBoO]", text):
+        raise ValueError("仅支持十进制整数")
+    # Only decimal coefficients before a single variable. Leave Python's
+    # exponent and complex-number suffixes to the strict AST check.
+    text = re.sub(r"\b[1-9][0-9]*(?=(?![eEjJ])[A-Za-z]\b)", _explicit_coefficient, text)
     tree = ast.parse(text.strip().replace("^", "**"), mode="eval")
     if sum(1 for _ in ast.walk(tree)) > 60:
         raise ValueError("表达式过长")
@@ -36,7 +49,7 @@ def expression(text: str) -> Expr:
                 return left / right
             if isinstance(node.op, ast.Pow) and left.is_Symbol and right.is_Integer and 0 <= right <= 12:
                 return left ** right
-        raise ValueError("仅支持显式乘法、常数除法和字母的非负整数次幂")
+        raise ValueError("请用乘号明确乘法，仅支持常数除法和字母的非负整数次幂")
 
     return visit(tree.body)
 
@@ -46,6 +59,15 @@ def equation(text: str) -> Expr:
     if len(parts) != 2:
         raise ValueError("每个等式必须有一个等号")
     return expression(parts[0]) - expression(parts[1])
+
+
+def _step_holds(text: str, substitution: dict) -> bool:
+    if len(text) > 481 or not 1 <= text.count("=") <= 7:
+        raise ValueError("关键等式过长或等号数量不符合要求")
+    parts = text.split("=")
+    first = expression(parts[0]).subs(substitution, simultaneous=True)
+    return all(expand(first - expression(term).subs(substitution, simultaneous=True)) == 0
+               for term in parts[1:])
 
 
 def check_polynomials(problem: Optional[PolynomialProblem], independent: Solution,
@@ -80,7 +102,7 @@ def check_polynomials(problem: Optional[PolynomialProblem], independent: Solutio
         if any(expand(eq.subs(substitution, simultaneous=True)) != 0 for eq in givens):
             raise ValueError("已知等式不能同时成立")
         for index, eq in enumerate(candidate.polynomial_steps, 1):
-            if expand(equation(eq).subs(substitution, simultaneous=True)) != 0:
+            if not _step_holds(eq, substitution):
                 raise ValueError(f"第 {index} 条关键等式不成立")
         for index, (target, claim, reference) in enumerate(zip(
             problem.targets, claims, independent.polynomial_answers
