@@ -16,24 +16,36 @@ SOURCE = {
     "question_count": 1, "number": "1", "question": question("计算 3x + 2x"),
     "original_answer": None, "figure_refs": [], "requires_unreadable_figure": False, "issues": [],
 }
-SOLUTION = {"steps": ["合并同类项"], "answers": ["6y"], "selected_options": [], "polynomial_answers": ["6*y"]}
+SOLUTION = {"steps": ["长方形面积为 y(y+8)=y²+8y 平方米", "扣除步道后还剩 y²+8y-2y=y²+6y 平方米"],
+            "answers": ["y²+6y 平方米"], "selected_options": [], "polynomial_answers": ["y^2+6*y"]}
 PROFILE = {
     "points": [{"topic_id": "A1-2", "key_point": "整式的加减（合并同类项、去括号）",
                 "role": "primary", "evidence": "合并同类项"}],
     "solution_outline": "合并同类项", "mathematical_relations": [], "difficulty_basis": "一步", "issues": [],
 }
-CANDIDATE = {
-    "retained_task": "合并同类项", "scenario_difference": "变为应用题",
-    "question": question("两根绳长分别为 4y 和 2y，求总长。"), "solution": SOLUTION,
-    "polynomial_steps": ["4*y+2*y=6*y"],
+MULTIPLICATION = {
+    "topic_id": "A1-2", "key_point": "整式的乘法（单项式与单项式、单项式与多项式、多项式与多项式）",
+    "role": "essential_secondary", "evidence": "用长乘宽计算总面积",
 }
+REVISED = dict(PROFILE, points=[*PROFILE["points"], MULTIPLICATION])
+CANDIDATE = {
+    "retained_task": "合并同类项", "scenario_difference": "先用整式乘法计算总面积，再扣除步道面积",
+    "question": question("长方形花园宽 y 米，长比宽多 8 米。步道占地 2y 平方米，求剩余面积并展开化简。"),
+    "solution": SOLUTION, "polynomial_steps": ["y*(y+8)=y^2+8*y", "y^2+8*y-2*y=y^2+6*y"],
+}
+
+
+def analyze_question(payload, original=PROFILE, revised=REVISED):
+    return revised if payload["inputs"]["question"] == CANDIDATE["question"] else original
+
+
 RESPONSES = {
     "extract_question": SOURCE,
     "select_topics": {"topic_ids": ["A1-2"], "issues": []},
-    "match_key_points": PROFILE,
+    "match_key_points": analyze_question,
     "generate_question": CANDIDATE,
     "solve_independently": {
-        "solution": SOLUTION, "polynomial_problem": {"unknowns": [], "givens": [], "targets": ["4*y+2*y"]},
+        "solution": SOLUTION, "polynomial_problem": {"unknowns": [], "givens": [], "targets": ["y*(y+8)-2*y"]},
         "invalid_question": False, "issues": [],
     },
     "audit_candidate": {
@@ -195,11 +207,11 @@ def test_project_question_blind_verification_and_export(engine, tmp_path, monkey
     assert engine.calls[3]["inputs"] == {"question": CANDIDATE["question"]}
     assert ("verify", 1) in engine.stages
     assert result["attempt_summaries"] == [{"attempt": 1, "status": "passed", "issues": []}]
-    assert "6y" in (tmp_path / "result.md").read_text(encoding="utf-8")
+    assert SOLUTION["answers"][0] in (tmp_path / "result.md").read_text(encoding="utf-8")
 
 
 def test_polynomial_failure_limited_to_three_attempts(engine, tmp_path):
-    engine.responses["generate_question"] = dict(CANDIDATE, polynomial_steps=["4*y+2*y=7*y"])
+    engine.responses["generate_question"] = dict(CANDIDATE, polynomial_steps=["y*(y+8)-2*y=y^2+7*y"])
     result = engine.run()
     assert result["status"] == "verification_failed"
     assert result["attempts"] == result["candidate_attempt"] == 3
@@ -320,8 +332,9 @@ def test_ocr_resolved_warning_never_bypasses_figure_check(run_ocr):
 
 
 def test_empty_issue_placeholders_do_not_force_review_or_retries(engine, run_ocr):
-    for task in ("select_topics", "match_key_points", "solve_independently", "audit_candidate"):
+    for task in ("select_topics", "solve_independently", "audit_candidate"):
         engine.responses[task] = dict(RESPONSES[task], issues=[" ", "无"])
+    engine.responses["match_key_points"] = lambda payload: dict(analyze_question(payload), issues=[" ", "无"])
     engine.responses["audit_candidate"]["uncertainties"] = ["无疑点"]
     result = run_ocr(issues=["无问题"], warnings=["题号格式已规范化", "数字间空格已规范化"])
     assert result["status"] == "passed" and result["attempts"] == 1
@@ -349,18 +362,56 @@ def test_missing_credential_is_actionable_and_safe(engine, monkeypatch):
     assert not engine.calls
 
 
-def test_reject_missing_secondary_point(engine):
-    secondary = dict(PROFILE["points"][0], key_point="单项式的概念（系数、次数）", role="essential_secondary")
+def test_can_keep_one_of_two_primary_points_and_replace_secondary(engine, tmp_path):
+    original = dict(PROFILE, points=[
+        *PROFILE["points"],
+        dict(MULTIPLICATION, key_point="多项式的概念（项、次数、常数项）", role="primary"),
+        dict(MULTIPLICATION, key_point="单项式的概念（系数、次数）"),
+    ])
+    engine.responses["match_key_points"] = lambda p: analyze_question(p, original=original)
+    result = engine.run()
+    assert result["status"] == "passed"
+    assert result["knowledge"]["points"] == original["points"]
+    assert result["verification"]["knowledge"]["points"] == REVISED["points"]
+    markdown = (tmp_path / "result.md").read_text(encoding="utf-8")
+    assert MULTIPLICATION["key_point"] in markdown
+    assert original["points"][-1]["key_point"] not in markdown
 
+
+def test_same_points_trigger_feedback_then_new_point_passes(engine):
     def analyze(payload):
-        if payload["inputs"]["question"] == SOURCE["question"]:
-            return dict(PROFILE, points=PROFILE["points"] + [secondary])
-        return PROFILE
+        if sum(call["task"] == "generate_question" for call in engine.calls) < 2:
+            return PROFILE
+        return analyze_question(payload)
 
     engine.responses["match_key_points"] = analyze
     result = engine.run()
+    assert result["status"] == "passed" and result["attempts"] == 2
+    attempts = [call["inputs"] for call in engine.calls if call["task"] == "generate_question"]
+    assert "新增至少一个" in attempts[1]["required_corrections"][0]
+
+
+def test_new_primary_alone_cannot_replace_all_old_primary_points(engine):
+    revised = dict(PROFILE, points=[dict(MULTIPLICATION, role="primary")])
+    engine.responses["match_key_points"] = lambda p: analyze_question(p, revised=revised)
+    result = engine.run()
     assert result["status"] == "verification_failed"
-    assert any("必需次考点" in text for text in result["issues"])
+    assert any("保留一个原题主考点" in text for text in result["issues"])
+
+
+def test_promoting_original_secondary_does_not_count_as_new(engine):
+    revised = dict(REVISED, points=[*PROFILE["points"], dict(MULTIPLICATION, role="primary")])
+    engine.responses["match_key_points"] = lambda p: analyze_question(p, original=REVISED, revised=revised)
+    result = engine.run()
+    assert result["status"] == "verification_failed"
+    assert any("主次互换不算新增" in text for text in result["issues"])
+
+
+def test_optional_new_point_rejected_even_when_point_sets_pass(engine):
+    engine.responses["audit_candidate"] = dict(RESPONSES["audit_candidate"], demand_preserved=False)
+    result = engine.run()
+    assert result["status"] == "verification_failed"
+    assert any("新增考点的必要性" in text for text in result["issues"])
 
 
 def test_uncertain_audit_stops_without_regeneration(engine):

@@ -17,6 +17,15 @@ function render(Page, path, location, queries) {
   } finally { client.clear(); }
 }
 
+test("variant page explains retained and additional knowledge requirements", async (t) => {
+  const app = await createTestApp(t);
+  const { default: Page } = await app.load("/src/pages/QuestionVariants.tsx");
+  const markup = render(Page, "/question-variants", "/question-variants", []);
+  assert.match(markup, /保留原题至少一个主考点/);
+  assert.match(markup, /新增至少一个解题必需的关联考点/);
+  assert.match(markup, /难度基本稳定/);
+});
+
 test("project variant submission binds reviewed source without sending answers", async (t) => {
   const app = await createTestApp(t);
   const { apiClient } = await app.load("/src/api/client.ts");
@@ -149,7 +158,9 @@ test("verify outcome and server permission before exporting even when a candidat
     job_id: "v", source_kind: "project", project_id: "p", question_id: "Q1",
     status: "succeeded", outcome: "passed", attempts: 1, issues: [], can_export: true,
     result: { question, source: { question: { ...question, stem: "原题" } },
-      verification: { status: "passed", math_check: { status: "not_applicable", detail: "超出范围" } } },
+      verification: { status: "passed", math_check: { status: "not_applicable", detail: "超出范围" },
+        audit: { answers_equivalent: true, solution_valid: true, scenario_changed: true,
+          conditions_complete: true, demand_preserved: true } } },
   };
   const view = (overrides) => render(Detail, "/question-variants/:jobId", "/question-variants/v", [
     [["question-variant", "v"], { ...job, ...overrides }],
@@ -157,6 +168,7 @@ test("verify outcome and server permission before exporting even when a candidat
   assert.match(view({}), /导出 Markdown/);
   assert.match(view({}), /katex/);
   assert.match(view({}), /超出范围/);
+  assert.match(view({}), /考点与难度<\/dt><dd[^>]*>通过/);
   assert.doesNotMatch(view({ can_export: false }), /导出 Markdown/);
   assert.doesNotMatch(view({ can_revise: false }), /修订原题副本/);
   assert.match(view({ can_revise: true, outcome: "needs_review" }), /修订原题副本/);

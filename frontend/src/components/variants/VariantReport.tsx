@@ -39,7 +39,7 @@ function Points({ profile }: { profile: KnowledgeProfile }) {
 
 const auditLabels: Record<string, string> = {
   answers_equivalent: "答案等价", solution_valid: "解答有效", scenario_changed: "情境变化",
-  conditions_complete: "条件完整", demand_preserved: "解题要求一致",
+  conditions_complete: "条件完整", demand_preserved: "考点与难度",
 };
 const mathLabels = { verified: "通过", error: "未通过", not_applicable: "未覆盖" };
 

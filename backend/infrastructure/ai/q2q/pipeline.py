@@ -90,8 +90,11 @@ def run_variant(engine: VariantEngine, source, image, output, config, progress, 
             if verification.status == "needs_review":
                 return finish("needs_review", verification.issues)
             if verification.status == "passed":
+                if verification.knowledge is None:
+                    return finish("error", ["缺少新题考点记录，请重新生成"])
                 stage("export", index)
-                (output / "result.md").write_text(_result_markdown(knowledge_profile, candidate), encoding="utf-8")
+                markdown = _result_markdown(verification.knowledge, candidate)
+                (output / "result.md").write_text(markdown, encoding="utf-8")
                 result["stage"] = "complete"
                 return finish("passed", [])
             feedback = verification.issues

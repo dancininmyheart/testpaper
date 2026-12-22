@@ -4,6 +4,11 @@ solve_independently：只按提供的新题题面独立解答，不补充题面�
 
 独立解题 JSON 结构示例：{"solution":{"steps":["与题面对应的推导"],"answers":["最终答案"],"selected_options":[],"polynomial_answers":["4"]},"polynomial_problem":{"unknowns":["A","B"],"givens":["2*A-B=3*x^2-3*x+5","B=x^2-x-1"],"targets":["A-2*B"]},"invalid_question":false,"issues":[]}
 
-audit_candidate：比较题面与独立答案，核对参考解答每一步、全部小问、正确答案和选项、文字答案与机器答案是否一致，以及机器等式是否忠实对应题目和解答。判断情景是否有实质变化、条件是否齐全自洽、原题知识点能否被绕开、是否引入必需新知识或明显改变难度。只要有已知缺陷就填写 issues 并把对应判断设为 false。证据不足时填入 uncertainties，供人工复核。
+audit_candidate：比较题面与独立答案，核对参考解答每一步、全部小问、正确答案和选项、文字答案与机器答案是否一致，以及机器等式是否忠实对应题目和解答。检查条件是否齐全自洽。结合题面和独立解题步骤核实以下两项，不要仅采信生成者的说明。
+
+- scenario_changed：新情景须有实质变化，并参与建模或推理。若删去背景仍可直接套用原题表达式与解法，或仅替换变量、数字、名称或等价改写公式，设为 false。
+- demand_preserved：至少一个原题主考点仍是新题主考点，且至少一个原题全部考点之外的关联考点是解题必需的，并实际改变求解任务或推理过程。检查是否存在绕开这些考点的捷径。主次互换、背景提及或可选步骤不算新增。允许次考点变化及解法改变，难度和阅读、建模负担应基本稳定。明确不满足时设为 false。
+
+只要有已知缺陷就填写 issues，指出具体原因和需修正之处，并把对应判断设为 false。证据不足时填入 uncertainties，供人工复核。
 
 复核 JSON 结构示例：{"answers_equivalent":true,"solution_valid":true,"scenario_changed":true,"conditions_complete":true,"demand_preserved":true,"issues":[],"uncertainties":[]}

@@ -40,7 +40,7 @@ class VerifierAgent(BaseAgent):
             (audit.solution_valid, "解答有错误、遗漏或与结构化答案不一致"),
             (audit.scenario_changed, "情景差异不足"),
             (audit.conditions_complete, "新题条件缺失或冲突"),
-            (audit.demand_preserved, "解题负担、难度或必要步骤发生漂移"),
+            (audit.demand_preserved, "核心考点、新增考点的必要性、推理变化或难度不符合要求"),
         )
         failures.extend(message for ok, message in criteria if not ok)
         if source.type != candidate.question.type:
@@ -48,13 +48,15 @@ class VerifierAgent(BaseAgent):
         if len(source.subquestions) != len(candidate.question.subquestions):
             failures.append("新题小问数量与原题不一致")
         if not new_profile.issues:
-            for role, label in (("primary", "主考点"), ("essential_secondary", "必需次考点")):
-                original = {(p.topic_id, p.key_point) for p in profile.points if p.role == role}
-                revised = {(p.topic_id, p.key_point) for p in new_profile.points if p.role == role}
-                if original != revised:
-                    removed = "、".join(f"{key} {name}" for key, name in sorted(original - revised))
-                    added = "、".join(f"{key} {name}" for key, name in sorted(revised - original))
-                    failures.append(f"{label}不同。缺少：{removed or '无'}。新增：{added or '无'}")
+            original_primary = {(p.topic_id, p.key_point) for p in profile.points if p.role == "primary"}
+            revised_primary = {(p.topic_id, p.key_point) for p in new_profile.points if p.role == "primary"}
+            if original_primary.isdisjoint(revised_primary):
+                failures.append("请至少保留一个原题主考点作为新题主考点")
+
+            original = {(p.topic_id, p.key_point) for p in profile.points}
+            revised = {(p.topic_id, p.key_point) for p in new_profile.points}
+            if not (revised - original):
+                failures.append("请在原题全部考点之外新增至少一个解题必需的关联考点，主次互换不算新增")
         self._check_options(candidate, independent, failures)
         if math_check.status == "error":
             failures.append(math_check.detail)
