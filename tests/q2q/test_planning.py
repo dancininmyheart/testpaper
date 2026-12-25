@@ -1,0 +1,104 @@
+import json
+
+import pytest
+from pydantic import ValidationError
+
+from backend.infrastructure.ai.q2q.knowledge import KnowledgeBase
+from backend.infrastructure.ai.q2q.models import KnowledgeProfile, PlanOption, Variations
+from backend.infrastructure.ai.q2q.planning import build_plan, check_points, rank_options
+
+
+def topic(name, grade, *keys):
+    return dict(id=name, grade=grade, key_points=keys)
+
+
+@pytest.fixture
+def knowledge(tmp_path):
+    topics = [
+        topic("A", "八年级上", "加法", "减法", "乘法", "除法"),
+        topic("B", "七年级下", "乘方", "开方"),
+        topic("C", "八年级下", "后续内容"),
+        topic("D", "七年级上、八年级上", "混合学期"),
+    ]
+    branches = [
+        dict(name="式", topics=topics),
+        dict(name="方程", topics=[topic("E", "七年级上", "解方程")]),
+    ]
+    path = tmp_path / "knowledge.json"
+    path.write_text(json.dumps({"domains": [dict(name="代数", subdomains=branches)]}), encoding="utf-8")
+    return KnowledgeBase(path)
+
+
+def profile(primary=("加法",), secondary=("减法",)):
+    points = [dict(topic_id="A", key_point=key, role=role, evidence=key)
+              for role, keys in (("primary", primary), ("essential_secondary", secondary)) for key in keys]
+    return KnowledgeProfile(points=points, solution_outline="", mathematical_relations=[],
+                            difficulty_basis="", issues=[])
+
+
+def option(candidate, steps=0, reading=False):
+    return PlanOption(added={k: candidate[k] for k in ("topic_id", "point_id", "key_point")},
+                      supports=candidate["supports"][0], insertion="替换一步", justification="约束条件",
+                      added_steps=steps, reading_increase=reading)
+
+
+def test_point_ids_and_candidates_are_scoped_to_original_primary(knowledge):
+    source = profile()
+    assert knowledge.check(source, ["A"]) == []
+    assert [p.point_id for p in source.points] == ["A-1", "A-2"]
+    candidates = knowledge.candidate_points(source)
+    assert [c["point_id"] for c in candidates] == ["A-3", "A-4", "B-1", "B-2"]
+    assert all([p["point_id"] for p in c["supports"]] == ["A-1"] for c in candidates)
+
+
+def test_mismatched_id_and_repeated_reference_are_rejected(knowledge):
+    source = profile(secondary=("加法", "减法"))
+    source.points[-1].point_id = "A-3"
+    issues = knowledge.check(source, ["A"])
+    assert any("知识点重复" in issue for issue in issues)
+    assert any("无法核对" in issue for issue in issues)
+
+
+def test_duplicate_key_in_same_topic_cannot_receive_two_ids(tmp_path):
+    path = tmp_path / "duplicate.json"
+    branch = dict(name="式", topics=[topic("A", "七年级上", "乘法", "乘法")])
+    path.write_text(json.dumps({"domains": [dict(name="代数", subdomains=[branch])]}), encoding="utf-8")
+    with pytest.raises(ValueError, match="重复考点"):
+        KnowledgeBase(path)
+
+
+def test_ranking_keeps_best_per_added_point_and_caps_backups(knowledge):
+    source = profile()
+    assert not knowledge.check(source, ["A"])
+    candidates = knowledge.candidate_points(source)
+    same, other, earlier, last = candidates
+    choices = [option(same, steps=1), option(last, steps=1), option(other, reading=True),
+               option(earlier), option(same)]
+    assert rank_options(choices, candidates) == [option(same), option(earlier), option(other, reading=True)]
+
+
+@pytest.mark.parametrize("main, secondary, expected", [
+    (("加法",), ("减法", "乘法"), (True, True, True)),
+    (("减法",), ("加法", "乘法"), (False, False, True)),
+    (("加法",), ("乘法",), (True, False, True)),
+    (("加法", "乘法"), ("减法",), (False, False, True)),
+    (("加法",), ("减法", "除法"), (True, False, False)),
+    (("加法",), ("减法", "乘法", "除法"), (True, False, False)),
+])
+def test_only_planned_point_can_be_added_and_roles_must_match(knowledge, main, secondary, expected):
+    source, revised = profile(), profile(main, secondary)
+    assert not knowledge.check(source, ["A"])
+    assert not knowledge.check(revised, ["A"])
+    plan = build_plan(source, option(knowledge.candidate_points(source)[0]))
+    result = check_points(plan, revised)
+    assert (result.primary_ok, result.secondary_ok, result.added_ok) == expected
+    assert bool(result.issues) == (not all(expected))
+
+
+@pytest.mark.parametrize("ids", [[0], [3], [1, 2]])
+def test_variation_choices_must_fit_current_shortlist_and_limit(ids):
+    context = {"candidates": [{"id": 1}, {"id": 2}], "max_options": 1}
+    options = [dict(candidate_id=i, insertion="步骤", justification="理由",
+                    added_steps=1, reading_increase=False) for i in ids]
+    with pytest.raises(ValidationError):
+        Variations.model_validate({"options": options}, context=context)

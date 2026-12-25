@@ -2,7 +2,8 @@ from .analyzer import AnalyzerAgent
 from .base import BaseAgent
 from ..knowledge import KnowledgeBase
 from ..math_checks import check_polynomials
-from ..models import (Audit, GeneratedQuestion, IndependentSolution, KnowledgeProfile,
+from ..planning import check_points
+from ..models import (Audit, GeneratedQuestion, GenerationPlan, IndependentSolution, KnowledgeProfile,
                       MathCheck, Question, VerificationReport)
 
 
@@ -10,7 +11,7 @@ class VerifierAgent(BaseAgent):
     name = "verifier"
 
     def run(self, source: Question, profile: KnowledgeProfile, candidate: GeneratedQuestion,
-            analyzer: AnalyzerAgent, knowledge: KnowledgeBase) -> VerificationReport:
+            analyzer: AnalyzerAgent, knowledge: KnowledgeBase, plan: GenerationPlan) -> VerificationReport:
         independent = self._ask("solve_independently", {
             "question": candidate.question.model_dump(),
         }, IndependentSolution)
@@ -33,12 +34,13 @@ class VerifierAgent(BaseAgent):
             "source": source.model_dump(), "source_knowledge": profile.model_dump(),
             "candidate": candidate.model_dump(), "independent": independent.model_dump(),
             "candidate_knowledge": new_profile.model_dump(),
+            "plan": plan.model_dump(),
         }, Audit)
         failures = list(audit.issues)
         criteria = (
             (audit.answers_equivalent, "参考解答与独立答案不等价"),
             (audit.solution_valid, "解答有错误、遗漏或与结构化答案不一致"),
-            (audit.scenario_changed, "情景差异不足"),
+            (audit.scenario_compliant, "情景不符合命题方案"),
             (audit.conditions_complete, "新题条件缺失或冲突"),
             (audit.demand_preserved, "核心考点、新增考点的必要性、推理变化或难度不符合要求"),
         )
@@ -47,16 +49,11 @@ class VerifierAgent(BaseAgent):
             failures.append("新题题型与原题不一致")
         if len(source.subquestions) != len(candidate.question.subquestions):
             failures.append("新题小问数量与原题不一致")
-        if not new_profile.issues:
-            original_primary = {(p.topic_id, p.key_point) for p in profile.points if p.role == "primary"}
-            revised_primary = {(p.topic_id, p.key_point) for p in new_profile.points if p.role == "primary"}
-            if original_primary.isdisjoint(revised_primary):
-                failures.append("请至少保留一个原题主考点作为新题主考点")
-
-            original = {(p.topic_id, p.key_point) for p in profile.points}
-            revised = {(p.topic_id, p.key_point) for p in new_profile.points}
-            if not (revised - original):
-                failures.append("请在原题全部考点之外新增至少一个解题必需的关联考点，主次互换不算新增")
+        plan_check = None if new_profile.issues else check_points(plan, new_profile)
+        if plan_check:
+            failures.extend(plan_check.issues)
+        if audit.switch_reason:
+            failures.append(audit.switch_reason)
         self._check_options(candidate, independent, failures)
         if math_check.status == "error":
             failures.append(math_check.detail)
@@ -68,6 +65,7 @@ class VerifierAgent(BaseAgent):
         else:
             status, issues = "passed", []
         return VerificationReport(status=status, independent=independent, knowledge=new_profile,
+                                  plan_check=plan_check,
                                   math_check=math_check, audit=audit, issues=list(dict.fromkeys(issues)))
 
     @staticmethod

@@ -39,17 +39,24 @@ def analyze_question(payload, original=PROFILE, revised=REVISED):
     return revised if payload["inputs"]["question"] == CANDIDATE["question"] else original
 
 
+def variation(payload, key=MULTIPLICATION["key_point"], steps=1):
+    row = next(c for c in payload["inputs"]["candidates"] if c["新增"] == key)
+    return {"candidate_id": row["id"], "insertion": "根据长宽计算总面积",
+            "justification": "需先展开乘积再合并同类项", "added_steps": steps, "reading_increase": True}
+
+
 RESPONSES = {
     "extract_question": SOURCE,
     "select_topics": {"topic_ids": ["A1-2"], "issues": []},
     "match_key_points": analyze_question,
+    "suggest_variations": lambda payload: {"options": [variation(payload)]},
     "generate_question": CANDIDATE,
     "solve_independently": {
         "solution": SOLUTION, "polynomial_problem": {"unknowns": [], "givens": [], "targets": ["y*(y+8)-2*y"]},
         "invalid_question": False, "issues": [],
     },
     "audit_candidate": {
-        "answers_equivalent": True, "solution_valid": True, "scenario_changed": True,
+        "answers_equivalent": True, "solution_valid": True, "scenario_compliant": True,
         "conditions_complete": True, "demand_preserved": True, "issues": [], "uncertainties": [],
     },
 }
@@ -65,19 +72,23 @@ def engine(tmp_path, monkeypatch):
     monkeypatch.setenv("GEMINI_API_KEY", "fake-vision-key")
     monkeypatch.setenv("MINERU_API_KEY", "fake-mineru-key")
     monkeypatch.setenv("LLM_CONFIG_PATH", "llm_config.json")
-    calls, stages, responses, vision = [], [], RESPONSES.copy(), []
+    calls, stages, responses, vision, requests = [], [], RESPONSES.copy(), [], []
 
     def create(**kwargs):
         content = kwargs["messages"][-1]["content"]
         if isinstance(content, list):
             vision.append([item["image_url"]["url"] for item in content if item["type"] == "image_url"])
             content = content[0]["text"]
-        payload = json.loads(content)
+        payload = json.JSONDecoder().raw_decode(content)[0]
         calls.append(payload)
+        requests.append(kwargs)
         response = responses[payload["task"]]
         content = response(payload) if callable(response) else response
-        choice = SimpleNamespace(message=SimpleNamespace(content=json.dumps(content)), finish_reason="stop")
-        return SimpleNamespace(choices=[choice])
+        reason = "length" if content is None else "stop"
+        choice = SimpleNamespace(message=SimpleNamespace(content=json.dumps(content)), finish_reason=reason)
+        usage = SimpleNamespace(prompt_tokens=123, completion_tokens=12,
+                                completion_tokens_details=SimpleNamespace(reasoning_tokens=4))
+        return SimpleNamespace(choices=[choice], usage=usage)
 
     class Client:
         def __init__(self, **kwargs):
@@ -100,7 +111,8 @@ def engine(tmp_path, monkeypatch):
                        figure_urls=figure_urls,
                        progress=lambda stage, index: stages.append((stage, index)))
 
-    return SimpleNamespace(run=run, calls=calls, stages=stages, responses=responses, config=config, vision=vision)
+    return SimpleNamespace(run=run, calls=calls, stages=stages, responses=responses, config=config,
+                           vision=vision, requests=requests)
 
 
 FIGURE = "data:image/png;base64,Y29udHJvbGxlZA=="
@@ -203,11 +215,24 @@ def test_project_question_blind_verification_and_export(engine, tmp_path, monkey
     result = engine.run()
     assert result["status"] == "passed"
     assert result["verification"]["math_check"]["status"] == "verified"
-    assert len(engine.calls) == 7
-    assert engine.calls[3]["inputs"] == {"question": CANDIDATE["question"]}
+    assert len(engine.calls) == 8
+    assert engine.calls[4]["inputs"] == {"question": CANDIDATE["question"]}
+    assert ("plan", 0) in engine.stages
+    assert result["plan"] == engine.calls[3]["inputs"]["plan"] == engine.calls[-1]["inputs"]["plan"]
+    assert result["plan"]["option"]["added"]["point_id"] == "A1-2-4"
+    assert result["verification"]["plan_check"]["issues"] == []
+    assert result["knowledge"]["points"][0]["point_id"] == "A1-2-3"
+    assert json.loads((tmp_path / "planning.json").read_text(encoding="utf-8"))["plans"] == [result["plan"]]
+    assert json.loads((tmp_path / "attempt-01/plan.json").read_text(encoding="utf-8")) == result["plan"]
+    usage = json.loads((tmp_path / "run.json").read_text(encoding="utf-8"))["token_usage"]
+    assert len(usage) == len(engine.calls)
+    assert usage[2] == dict(task="suggest_variations", finish_reason="stop", prompt_tokens=123,
+                            completion_tokens=12, reasoning_tokens=4)
     assert ("verify", 1) in engine.stages
     assert result["attempt_summaries"] == [{"attempt": 1, "status": "passed", "issues": []}]
-    assert SOLUTION["answers"][0] in (tmp_path / "result.md").read_text(encoding="utf-8")
+    markdown = (tmp_path / "result.md").read_text(encoding="utf-8")
+    assert SOLUTION["answers"][0] in markdown
+    assert "新增次考点" in markdown and "A1-2-4" in markdown
 
 
 def test_polynomial_failure_limited_to_three_attempts(engine, tmp_path):
@@ -222,7 +247,7 @@ def test_polynomial_failure_limited_to_three_attempts(engine, tmp_path):
 
 def test_correction_and_early_success(engine):
     def generate(payload):
-        if "required_corrections" in payload["inputs"]:
+        if "revision" in payload["inputs"]:
             return CANDIDATE
         return dict(CANDIDATE, polynomial_steps=[])
 
@@ -232,11 +257,99 @@ def test_correction_and_early_success(engine):
     assert result["attempts"] == 2
 
 
+def test_truncated_plan_retries_with_shortlist_and_no_thinking(engine, tmp_path):
+    def suggest(payload):
+        if payload["inputs"]["max_options"] == 3:
+            return None
+        return {"options": [variation(payload)]}
+
+    engine.responses["suggest_variations"] = suggest
+    result = engine.run()
+    assert result["status"] == "passed" and result["attempts"] == 1
+    first, retry = [c["inputs"] for c in engine.calls if c["task"] == "suggest_variations"]
+    assert len(first["candidates"]) == 10 and retry["candidates"] == first["candidates"][:6]
+    assert retry["max_options"] == 1
+    assert "extra_body" not in engine.requests[2]
+    assert engine.requests[3]["extra_body"]["thinking"]["type"] == "disabled"
+    record = json.loads((tmp_path / "run.json").read_text(encoding="utf-8"))
+    assert record["token_usage"][2]["finish_reason"] == "length"
+    assert "not-a-real-credential" not in str(record)
+
+
+def test_planning_rejects_unlisted_choice_and_accepts_corrected_response(engine):
+    def suggest(payload):
+        item = variation(payload)
+        if sum(c["task"] == "suggest_variations" for c in engine.calls) == 1:
+            item["candidate_id"] = 999
+        return {"options": [item]}
+
+    engine.responses["suggest_variations"] = suggest
+    assert engine.run()["status"] == "passed"
+    assert sum(c["task"] == "suggest_variations" for c in engine.calls) == 2
+
+
+def test_no_viable_plan_stops_before_generation(engine, tmp_path):
+    engine.responses["suggest_variations"] = {"options": []}
+    result = engine.run()
+    assert result["stage"] == "plan" and result["status"] == "needs_review"
+    assert result["attempts"] == 0 and result["plan"] is None
+    assert not (tmp_path / "attempt-01").exists()
+
+
+def test_no_eligible_candidates_skips_planning_model(engine, monkeypatch):
+    from backend.infrastructure.ai.q2q.knowledge import KnowledgeBase
+
+    monkeypatch.setattr(KnowledgeBase, "candidate_points", lambda self, profile: [])
+    result = engine.run()
+    assert result["status"] == "needs_review" and result["stage"] == "plan"
+    assert [c["task"] for c in engine.calls] == ["select_topics", "match_key_points"]
+
+
+def test_length_retry_still_restricts_choice_to_compact_candidates(engine, tmp_path):
+    def suggest(payload):
+        if payload["inputs"]["max_options"] == 3:
+            return None
+        return {"options": [dict(variation(payload), candidate_id=7)]}
+
+    engine.responses["suggest_variations"] = suggest
+    result = engine.run()
+    assert result["status"] == "error" and result["stage"] == "plan"
+    assert not (tmp_path / "result.md").exists()
+    assert not any(c["task"] == "generate_question" for c in engine.calls)
+
+
+def test_switch_plan_only_for_structural_problem(engine, tmp_path):
+    def suggest(payload):
+        return {"options": [variation(payload), variation(payload, "单项式的概念（系数、次数）", steps=0)]}
+
+    def audit(payload):
+        if payload["inputs"]["plan"]["option"]["added"]["point_id"] == "A1-2-1":
+            return dict(RESPONSES["audit_candidate"], switch_reason="该选点无需参与求解")
+        return RESPONSES["audit_candidate"]
+
+    engine.responses.update(suggest_variations=suggest, audit_candidate=audit)
+    result = engine.run()
+    assert result["status"] == "passed" and result["attempts"] == 2
+    first, second = [c["inputs"] for c in engine.calls if c["task"] == "generate_question"]
+    assert first["plan"] != second["plan"] == result["plan"]
+    assert "revision" not in second
+    revision = json.loads((tmp_path / "attempt-01/revision.json").read_text(encoding="utf-8"))
+    assert revision["switch_reason"] == "该选点无需参与求解"
+
+
+def test_exhausted_plans_keep_last_candidate_for_review(engine, tmp_path):
+    engine.responses["audit_candidate"] = dict(RESPONSES["audit_candidate"], switch_reason="新增考点有捷径")
+    result = engine.run()
+    assert result["status"] == "needs_review" and result["attempts"] == 1
+    assert "无可用备选方案" in result["issues"]
+    assert result["question"] == CANDIDATE["question"] and not (tmp_path / "result.md").exists()
+
+
 def test_interrupted_second_verification_never_reuses_previous_report(engine, tmp_path):
     def audit(_):
         if sum(c["task"] == "audit_candidate" for c in engine.calls) > 1:
             raise RuntimeError("sensitive provider error")
-        return dict(RESPONSES["audit_candidate"], scenario_changed=False)
+        return dict(RESPONSES["audit_candidate"], scenario_compliant=False)
 
     engine.responses["audit_candidate"] = audit
     result = engine.run()
@@ -362,7 +475,7 @@ def test_missing_credential_is_actionable_and_safe(engine, monkeypatch):
     assert not engine.calls
 
 
-def test_can_keep_one_of_two_primary_points_and_replace_secondary(engine, tmp_path):
+def test_must_keep_all_original_points_and_roles(engine, tmp_path):
     original = dict(PROFILE, points=[
         *PROFILE["points"],
         dict(MULTIPLICATION, key_point="多项式的概念（项、次数、常数项）", role="primary"),
@@ -370,12 +483,10 @@ def test_can_keep_one_of_two_primary_points_and_replace_secondary(engine, tmp_pa
     ])
     engine.responses["match_key_points"] = lambda p: analyze_question(p, original=original)
     result = engine.run()
-    assert result["status"] == "passed"
-    assert result["knowledge"]["points"] == original["points"]
-    assert result["verification"]["knowledge"]["points"] == REVISED["points"]
-    markdown = (tmp_path / "result.md").read_text(encoding="utf-8")
-    assert MULTIPLICATION["key_point"] in markdown
-    assert original["points"][-1]["key_point"] not in markdown
+    assert result["status"] == "verification_failed"
+    assert any("原主考点丢失" in text for text in result["issues"])
+    assert any("必要次考点丢失" in text for text in result["issues"])
+    assert not (tmp_path / "result.md").exists()
 
 
 def test_same_points_trigger_feedback_then_new_point_passes(engine):
@@ -388,7 +499,9 @@ def test_same_points_trigger_feedback_then_new_point_passes(engine):
     result = engine.run()
     assert result["status"] == "passed" and result["attempts"] == 2
     attempts = [call["inputs"] for call in engine.calls if call["task"] == "generate_question"]
-    assert "新增至少一个" in attempts[1]["required_corrections"][0]
+    assert attempts[1]["plan"] == attempts[0]["plan"]
+    assert attempts[1]["revision"]["previous"] == CANDIDATE
+    assert any("未按方案新增考点" in text for text in attempts[1]["revision"]["issues"])
 
 
 def test_new_primary_alone_cannot_replace_all_old_primary_points(engine):
@@ -396,15 +509,17 @@ def test_new_primary_alone_cannot_replace_all_old_primary_points(engine):
     engine.responses["match_key_points"] = lambda p: analyze_question(p, revised=revised)
     result = engine.run()
     assert result["status"] == "verification_failed"
-    assert any("保留一个原题主考点" in text for text in result["issues"])
+    assert any("原主考点丢失" in text for text in result["issues"])
 
 
 def test_promoting_original_secondary_does_not_count_as_new(engine):
+    engine.responses["suggest_variations"] = lambda p: {"options": [variation(p, "单项式的概念（系数、次数）")]}
     revised = dict(REVISED, points=[*PROFILE["points"], dict(MULTIPLICATION, role="primary")])
     engine.responses["match_key_points"] = lambda p: analyze_question(p, original=REVISED, revised=revised)
     result = engine.run()
     assert result["status"] == "verification_failed"
-    assert any("主次互换不算新增" in text for text in result["issues"])
+    assert any("出现其他主考点" in text for text in result["issues"])
+    assert any("未按方案新增考点" in text for text in result["issues"])
 
 
 def test_optional_new_point_rejected_even_when_point_sets_pass(engine):
@@ -457,5 +572,5 @@ def test_image_ocr_full_flow_enables_math_options(engine, tmp_path, monkeypatch)
     monkeypatch.setattr(requests.Session, "request", request)
     result = engine.run(source=None, image=image)
     assert result["status"] == "passed", (result["issues"], requests_seen)
-    assert len(engine.calls) == 8
+    assert len(engine.calls) == 9
     assert result["source"] == SOURCE

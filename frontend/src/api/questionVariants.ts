@@ -13,9 +13,29 @@ export interface VariantSolution {
   answers: string[];
   selected_options: string[];
 }
+interface PointRef {
+  topic_id: string;
+  point_id: string;
+  key_point: string;
+}
 export interface KnowledgeProfile {
-  points: { topic_id: string; key_point: string; role: string; evidence: string }[];
+  points: { topic_id: string; point_id?: string | null; key_point: string; role: string; evidence: string }[];
   difficulty_basis: string;
+}
+export interface GenerationPlan {
+  primary: PointRef[];
+  secondary: PointRef[];
+  core_relations: string[];
+  target_type: string;
+  allowed_change: string;
+  option: {
+    added: PointRef;
+    supports: PointRef;
+    insertion: string;
+    justification: string;
+    added_steps: number;
+    reading_increase: boolean;
+  };
 }
 
 export interface VariantJob {
@@ -50,6 +70,7 @@ export interface VariantDetail extends VariantJob {
     question: VariantQuestion | null;
     reference_solution: VariantSolution | null;
     knowledge: KnowledgeProfile | null;
+    plan?: GenerationPlan | null;
     candidate_attempt: number | null;
     generated_question: { scenario_difference: string } | null;
     verification: {
@@ -57,7 +78,15 @@ export interface VariantDetail extends VariantJob {
       independent: { solution: VariantSolution | null };
       knowledge: KnowledgeProfile | null;
       math_check: { status: "verified" | "not_applicable" | "error"; detail: string };
-      audit: Record<string, boolean> | null;
+      plan_check?: { primary_ok: boolean; secondary_ok: boolean; added_ok: boolean; issues: string[] } | null;
+      audit: {
+        answers_equivalent: boolean;
+        solution_valid: boolean;
+        conditions_complete: boolean;
+        demand_preserved: boolean;
+        scenario_compliant?: boolean | null;
+        scenario_changed?: boolean | null;
+      } | null;
     } | null;
   } | null;
 }

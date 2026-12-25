@@ -21,9 +21,9 @@ test("variant page explains retained and additional knowledge requirements", asy
   const app = await createTestApp(t);
   const { default: Page } = await app.load("/src/pages/QuestionVariants.tsx");
   const markup = render(Page, "/question-variants", "/question-variants", []);
-  assert.match(markup, /保留原题至少一个主考点/);
-  assert.match(markup, /新增至少一个解题必需的关联考点/);
-  assert.match(markup, /难度基本稳定/);
+  assert.match(markup, /保留原题的全部主考点和必要次考点/);
+  assert.match(markup, /新增一个解题必需的关联次考点/);
+  assert.match(markup, /最多增加一步推理/);
 });
 
 test("project variant submission binds reviewed source without sending answers", async (t) => {
@@ -150,6 +150,50 @@ test("resolved OCR warnings stay collapsed under the source and separate from bl
   assert.doesNotMatch(view(undefined), /已自动处理的识别提示/);
 });
 
+test("planning progress, proposed changes and independent plan checks use the current audit", async (t) => {
+  const app = await createTestApp(t);
+  const { default: Detail } = await app.load("/src/pages/QuestionVariantDetail.tsx");
+  const view = (result, issues = []) => render(Detail, "/question-variants/:jobId", "/question-variants/v", [
+    [["question-variant", "v"], {
+      job_id: "v", status: result ? "succeeded" : "running", stage: result ? "verify" : "plan",
+      outcome: result ? (issues.length ? "verification_failed" : "passed") : null, issues, result,
+    }],
+  ]);
+  assert.match(view(null), /规划关联考点/);
+  const main = { topic_id: "A1-4", point_id: "A1-4-3", key_point: "分式的四则运算" };
+  const added = { topic_id: "A1-4", point_id: "A1-4-4", key_point: "分式方程" };
+  const result = {
+    question: { type: "解答题", stem: "化简并求值", options: [], subquestions: [] },
+    knowledge: { points: [{ ...main, role: "primary", evidence: "需通分" }] },
+    plan: { option: { supports: main, added, insertion: "先求出 $x$", justification: "确定分母" } },
+    verification: {
+      math_check: { status: "not_applicable", detail: "未覆盖" },
+      plan_check: { primary_ok: true, secondary_ok: true, added_ok: true, issues: [] },
+      audit: { answers_equivalent: true, solution_valid: true, conditions_complete: true,
+        demand_preserved: true, scenario_compliant: true, scenario_changed: null },
+    },
+  };
+  const current = view(result);
+  assert.match(current, /A1-4-3.*需通分/s);
+  assert.match(current, /命题方案.*A1-4-4.*分式方程.*先求出.*katex.*确定分母/s);
+  for (const label of ["主考点保留", "次考点匹配", "新增考点匹配", "条件或运算结构重构"]) {
+    assert.match(current, new RegExp(label + "</dt><dd[^>]*>通过"));
+  }
+  assert.doesNotMatch(current, /未通过|情境变化<\/dt>/);
+  result.verification.audit.scenario_compliant = false;
+  result.verification.audit.scenario_changed = true;
+  result.verification.plan_check.added_ok = false;
+  result.verification.plan_check.issues = ["缺少分式方程"];
+  const failed = view(result, ["缺少分式方程"]);
+  assert.match(failed, /新增考点匹配<\/dt><dd[^>]*>未通过/);
+  assert.match(failed, /条件或运算结构重构<\/dt><dd[^>]*>未通过/);
+  assert.equal(failed.match(/缺少分式方程/g).length, 1);
+  result.verification.audit.scenario_compliant = null;
+  const incomplete = view(result, ["未核实条件变化"]);
+  assert.doesNotMatch(incomplete, /情境变化<\/dt>/);
+  assert.match(incomplete, /条件或运算结构重构<\/dt><dd[^>]*>未通过/);
+});
+
 test("verify outcome and server permission before exporting even when a candidate exists", async (t) => {
   const app = await createTestApp(t);
   const { default: Detail } = await app.load("/src/pages/QuestionVariantDetail.tsx");
@@ -169,6 +213,8 @@ test("verify outcome and server permission before exporting even when a candidat
   assert.match(view({}), /katex/);
   assert.match(view({}), /超出范围/);
   assert.match(view({}), /考点与难度<\/dt><dd[^>]*>通过/);
+  assert.match(view({}), /情境变化<\/dt><dd[^>]*>通过/);
+  assert.doesNotMatch(view({}), /命题方案|新增考点匹配|条件或运算结构重构/);
   assert.doesNotMatch(view({ can_export: false }), /导出 Markdown/);
   assert.doesNotMatch(view({ can_revise: false }), /修订原题副本/);
   assert.match(view({ can_revise: true, outcome: "needs_review" }), /修订原题副本/);

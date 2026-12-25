@@ -55,7 +55,7 @@ class FigureAgent(BaseAgent):
             return review("请检查 Q2Q_VISION_PROFILE 是否为支持图文输入的 Chat Completions 配置。")
         with client_factory(api_key=profile.api_key, base_url=profile.base_url, timeout=profile.timeout_sec,
                             max_retries=profile.max_retries) as client:
-            vision = FigureAgent(client, profile, PROMPTS)
+            vision = FigureAgent(client, profile, PROMPTS, usage=self.usage)
             evidence = vision._ask("read_figure_conditions", {**inputs, "missing": text.missing},
                                    FigureEvidence, images=urls)
         if evidence.issues or not evidence.conditions or any(map(is_placeholder, evidence.conditions)):

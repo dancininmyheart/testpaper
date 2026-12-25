@@ -9,7 +9,7 @@ export const isActive = (job: VariantJob) => job.status === "queued" || job.stat
 
 const stages: Record<string, string> = {
   ocr: "识别图片", parse: "解析题面", figure_check: "核对图形条件", analyze: "匹配知识点",
-  generate: "改编新题", verify: "独立解题与校验", export: "整理结果",
+  plan: "规划关联考点", generate: "改编新题", verify: "独立解题与校验", export: "整理结果",
 };
 
 export function VariantStatus({ job }: { job: VariantJob }) {

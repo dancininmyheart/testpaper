@@ -1,4 +1,4 @@
-"""Single-question generation adapted from ch-666-six/Q2Q_20261213 @ 8d10fbc.
+"""Single-question generation adapted from ch-666-six/Q2Q_20261213 @ 1e7eddc.
 
 Models, prompts, knowledge matching and verification follow upstream. The
 platform owns credentials, OCR, execution directories and job publication.
@@ -26,9 +26,9 @@ class VariantEngine:
             text = settings.get("openai_profiles", {}).get(profile, {})
             mineru = settings.get("defaults", {}).get("mineru_profile")
             prompts = {name: hashlib.sha256((PROMPTS / f"{name}.md").read_bytes()).hexdigest()
-                       for name in ("analyzer", "generator", "parser", "verifier")}
+                       for name in ("analyzer", "generator", "parser", "verifier", "figure")}
             return {
-                "engine": "8d10fbc-1", "profile": profile, "model": text.get("model"),
+                "engine": "1e7eddc-1", "profile": profile, "model": text.get("model"),
                 "mineru_profile": mineru, "prompts": prompts,
                 "knowledge_sha256": hashlib.sha256(KNOWLEDGE.read_bytes()).hexdigest(),
             }

@@ -1,6 +1,7 @@
 from typing import Annotated, List, Literal, Optional
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationInfo, field_validator
+from pydantic.json_schema import SkipJsonSchema
 
 NonEmptyText = Annotated[str, Field(min_length=1)]
 
@@ -52,9 +53,15 @@ class TopicSelection(Data):
     issues: IssueList
 
 
-class KnowledgePoint(Data):
+class PointRef(Data, frozen=True):
     topic_id: str
+    point_id: str = Field(min_length=1)
     key_point: str = Field(min_length=1)
+
+
+class KnowledgePoint(PointRef, frozen=False):
+    # 分析模型只返回主题和考点原文，编号由知识库校验时补全。
+    point_id: SkipJsonSchema[Optional[str]] = None
     role: Literal["primary", "essential_secondary"]
     evidence: str = Field(min_length=1)
 
@@ -65,6 +72,51 @@ class KnowledgeProfile(Data):
     mathematical_relations: List[str]
     difficulty_basis: str
     issues: IssueList
+
+
+class VariationDetails(Data):
+    insertion: str = Field(min_length=1)
+    justification: str = Field(min_length=1)
+    added_steps: int = Field(ge=0, le=1)
+    reading_increase: bool
+
+
+class PlanOption(VariationDetails):
+    added: PointRef
+    supports: PointRef
+
+
+class Variation(VariationDetails):
+    candidate_id: int = Field(ge=1)
+
+
+class Variations(Data):
+    options: List[Variation] = Field(max_length=3)
+
+    @field_validator("options")
+    @classmethod
+    def check_choices(cls, options, info: ValidationInfo):
+        if info.context:
+            valid = {c["id"] for c in info.context["candidates"]}
+            if len(options) > info.context["max_options"] or any(o.candidate_id not in valid for o in options):
+                raise ValueError("选点超出本次范围或数量")
+        return options
+
+
+class GenerationPlan(Data):
+    target_type: str = "保持原题求解目标类型"
+    allowed_change: str = "仅改变插入步骤，保持核心解法，不增加独立任务"
+    primary: List[PointRef]
+    secondary: List[PointRef]
+    core_relations: List[str]
+    option: PlanOption
+
+
+class PlanCheck(Data):
+    primary_ok: bool
+    secondary_ok: bool
+    added_ok: bool
+    issues: List[str]
 
 
 class Solution(Data):
@@ -80,6 +132,12 @@ class GeneratedQuestion(Data):
     question: Question
     solution: Solution
     polynomial_steps: List[str]
+
+
+class RevisionRequest(Data):
+    previous: GeneratedQuestion
+    issues: List[str]
+    switch_reason: Optional[str] = None
 
 
 class PolynomialProblem(Data):
@@ -98,7 +156,9 @@ class IndependentSolution(Data):
 class Audit(Data):
     answers_equivalent: bool
     solution_valid: bool
-    scenario_changed: bool
+    scenario_changed: Optional[bool] = None
+    scenario_compliant: Optional[bool] = None
+    switch_reason: Optional[str] = Field(default=None, min_length=1)
     conditions_complete: bool
     demand_preserved: bool
     issues: IssueList
@@ -111,6 +171,7 @@ class MathCheck(Data):
 
 
 class VerificationReport(Data):
+    plan_check: Optional[PlanCheck] = None
     status: Literal["passed", "failed", "needs_review"]
     independent: IndependentSolution
     knowledge: Optional[KnowledgeProfile]

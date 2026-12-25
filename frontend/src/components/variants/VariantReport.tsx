@@ -1,5 +1,5 @@
 import MathText from "../MathText";
-import type { KnowledgeProfile, VariantDetail, VariantQuestion, VariantSolution } from "../../api/questionVariants";
+import type { GenerationPlan, KnowledgeProfile, VariantDetail, VariantQuestion, VariantSolution } from "../../api/questionVariants";
 import { useQuery } from "@tanstack/react-query";
 import { getVariantFigure, getVariantImage } from "../../api/questionVariants";
 import { ImagePreview, isActive, QuestionBody } from "./VariantControls";
@@ -31,16 +31,30 @@ function Points({ profile }: { profile: KnowledgeProfile }) {
       <summary className="cursor-pointer"><span className="font-semibold text-xs mr-2">{p.role === "primary" ? "主考点" : "必要次考点"}</span>
         <MathText text={p.key_point} />
       </summary>
-      <p className="mt-1 text-xs text-slate-600">{p.topic_id} · <MathText text={p.evidence} /></p>
+      <p className="mt-1 text-xs text-slate-600">{p.point_id ?? p.topic_id} · <MathText text={p.evidence} /></p>
     </details>)}
     {profile.difficulty_basis && <p className="text-xs text-slate-600">难度依据 · <MathText text={profile.difficulty_basis} /></p>}
   </div>;
 }
 
-const auditLabels: Record<string, string> = {
-  answers_equivalent: "答案等价", solution_valid: "解答有效", scenario_changed: "情境变化",
-  conditions_complete: "条件完整", demand_preserved: "考点与难度",
-};
+function Plan({ plan }: { plan: GenerationPlan }) {
+  const { added, supports, insertion, justification } = plan.option;
+  return <section className="space-y-2 border border-slate-200 bg-white rounded-card p-5 overflow-x-auto">
+    <h2 className="font-bold text-base">命题方案</h2>
+    <p>新增次考点 · {added.point_id} <MathText text={added.key_point} /></p>
+    <p>关联主考点 · {supports.point_id} <MathText text={supports.key_point} /></p>
+    <p>改编方式 · <MathText text={insertion} /></p>
+    <p>选点理由 · <MathText text={justification} /></p>
+  </section>;
+}
+
+function CheckItem({ label, value }: { label: string; value?: boolean | null }) {
+  if (value == null) return null;
+  return <div className="inline-flex gap-1.5 items-center">
+    <dt>{label}</dt><dd className={value ? "text-emerald-700" : "text-red-700"}>{value ? "通过" : "未通过"}</dd>
+  </div>;
+}
+
 const mathLabels = { verified: "通过", error: "未通过", not_applicable: "未覆盖" };
 
 function SourceImage({ jobId, index }: { jobId: string; index?: number }) {
@@ -77,6 +91,8 @@ function FigureCheck({ job }: { job: VariantDetail }) {
 export default function VariantReport({ job }: { job: VariantDetail }) {
   const { result } = job;
   const check = result?.verification;
+  const audit = check?.audit;
+  const planCheck = check?.plan_check;
   const figures = job.project_figure_urls ?? [];
   return <div className="space-y-5 text-sm leading-relaxed [overflow-wrap:anywhere]">
     {(job.image_url || figures.length > 0 || result?.figure_check || result?.source?.question || result?.question) &&
@@ -104,14 +120,24 @@ export default function VariantReport({ job }: { job: VariantDetail }) {
           {result.reference_solution && <Solution title="查看参考解答" solution={result.reference_solution} />}
         </section> : isActive(job) && <p className="m-auto text-slate-600">生成完成后将在这里展示新题。</p>}
       </div>}
+    {result?.plan && <Plan plan={result.plan} />}
     {check && <section className="space-y-4 border border-slate-200 bg-white rounded-card p-5 overflow-x-auto">
       <h2 className="font-bold text-base">验题报告{result.candidate_attempt && " · 第 " + result.candidate_attempt + " 轮"}</h2>
-      {check.audit && <dl className="flex gap-3 flex-wrap">
-        {Object.entries(auditLabels).map(([key, label]) => <div key={key} className="inline-flex gap-1.5 items-center">
-          <dt>{label}</dt><dd className={check.audit![key] ? "text-emerald-700" : "text-red-700"}>{check.audit![key] ? "通过" : "未通过"}</dd>
-        </div>)}
+      {planCheck && <dl className="flex gap-3 flex-wrap">
+        <CheckItem label="主考点保留" value={planCheck.primary_ok} />
+        <CheckItem label="次考点匹配" value={planCheck.secondary_ok} />
+        <CheckItem label="新增考点匹配" value={planCheck.added_ok} />
       </dl>}
-      {result.generated_question?.scenario_difference && <p>情境变化 · <MathText text={result.generated_question.scenario_difference} /></p>}
+      {audit && <dl className="flex gap-3 flex-wrap">
+        <CheckItem label="答案等价" value={audit.answers_equivalent} />
+        <CheckItem label="解答有效" value={audit.solution_valid} />
+        {result.plan || audit.scenario_compliant != null
+          ? <CheckItem label="条件或运算结构重构" value={audit.scenario_compliant ?? false} />
+          : <CheckItem label="情境变化" value={audit.scenario_changed} />}
+        <CheckItem label="条件完整" value={audit.conditions_complete} />
+        <CheckItem label="考点与难度" value={audit.demand_preserved} />
+      </dl>}
+      {result.generated_question?.scenario_difference && <p>{result.plan ? "改编说明" : "情境变化"} · <MathText text={result.generated_question.scenario_difference} /></p>}
       <p className="bg-slate-50 rounded-btn p-3">
         <strong>整式校验{mathLabels[check.math_check.status]}</strong> · <MathText text={check.math_check.detail} />
       </p>

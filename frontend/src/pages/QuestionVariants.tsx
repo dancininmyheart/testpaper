@@ -91,7 +91,7 @@ export default function QuestionVariants() {
     <header className="flex flex-wrap justify-between items-center gap-3">
       <div>
         <h1 className="text-xl font-extrabold">以题生题</h1>
-        <p className="text-sm text-slate-600 mt-2">保留原题至少一个主考点，新增至少一个解题必需的关联考点，保持难度基本稳定。新题生成后会独立验题。</p>
+        <p className="text-sm text-slate-600 mt-2">保留原题的全部主考点和必要次考点，新增一个解题必需的关联次考点，最多增加一步推理。</p>
       </div>
       <Link to="/projects" className="flex gap-2 items-center text-primary text-sm font-medium">从项目试题中选择 <ArrowRight size={16} /></Link>
     </header>

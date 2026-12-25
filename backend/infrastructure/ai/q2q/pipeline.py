@@ -10,19 +10,21 @@ from backend.infrastructure.ai.profiles import load_ai_profile
 
 from . import KNOWLEDGE, PROMPTS, VariantEngine
 from .agents.analyzer import AnalyzerAgent
+from .agents.base import ResponseTruncated
 from .agents.figure import FigureAgent, review
 from .agents.generator import GeneratorAgent
 from .agents.parser import ParserAgent
 from .agents.verifier import VerifierAgent
 from .knowledge import KnowledgeBase
-from .models import GeneratedQuestion, KnowledgeProfile, SourceQuestion
+from .models import GeneratedQuestion, GenerationPlan, RevisionRequest, SourceQuestion
 from .ocr import read_image
+from .planning import build_plan, rank_options
 
 logger = logging.getLogger(__name__)
 
 
-def _write(path: Path, model: BaseModel):
-    data = model.model_dump(mode="json")
+def _write(path: Path, model: BaseModel | dict):
+    data = model.model_dump(mode="json") if isinstance(model, BaseModel) else model
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return data
 
@@ -48,8 +50,9 @@ def run_variant(engine: VariantEngine, source, image, output, config, progress, 
         "status": "error", "stage": "prepare", "issues": [], "attempts": 0, "attempt_summaries": [],
         "knowledge_sha256": config.get("knowledge_sha256"), "source": None, "knowledge": None,
         "question": None, "reference_solution": None, "candidate_attempt": None,
-        "generated_question": None, "verification": None,
+        "generated_question": None, "verification": None, "plan": None,
     }
+    usage = []
 
     def stage(name, attempt=0):
         result.update(stage=name, attempts=attempt)
@@ -57,32 +60,49 @@ def run_variant(engine: VariantEngine, source, image, output, config, progress, 
 
     def finish(status, issues):
         result.update(status=status, issues=issues)
+        # Keep usage with private job artifacts, never log model responses or file paths.
+        record = {key: result[key] for key in ("status", "stage", "attempts", "issues", "knowledge_sha256")}
+        try:
+            _write(output / "run.json", dict(record, token_usage=usage))
+        except OSError:
+            logger.warning("Could not persist Q2Q usage at %s", result["stage"])
         return result
 
     def adapt(subject, knowledge, client, profile):
         stage("analyze")
-        analyzer = AnalyzerAgent(client, profile, PROMPTS)
-        generator = GeneratorAgent(client, profile, PROMPTS)
-        verifier = VerifierAgent(client, profile, PROMPTS)
+        analyzer = AnalyzerAgent(client, profile, PROMPTS, usage=usage)
+        generator = GeneratorAgent(client, profile, PROMPTS, usage=usage)
+        verifier = VerifierAgent(client, profile, PROMPTS, usage=usage)
         knowledge_profile = analyzer.run(subject, knowledge)
         result["knowledge"] = _write(output / "knowledge.json", knowledge_profile)
         if knowledge_profile.issues:
             return finish("needs_review", knowledge_profile.issues)
 
-        feedback = []
+        stage("plan")
+        candidates = knowledge.candidate_points(knowledge_profile)
+        options = analyzer.suggest_variations(subject, knowledge_profile, candidates) if candidates else []
+        plans = [build_plan(knowledge_profile, option) for option in rank_options(options, candidates)]
+        _write(output / "planning.json", {"candidate_count": len(candidates),
+                                          "plans": [plan.model_dump() for plan in plans]})
+        if not plans:
+            reason = "未找到可行的关联考点方案" if candidates else "同分支和适用年级内无候选考点"
+            return finish("needs_review", [reason])
+
+        plan, revision = plans.pop(0), None
         for index in range(1, 4):
             stage("generate", index)
             attempt = output / f"attempt-{index:02d}"
             attempt.mkdir()
-            candidate = generator.run(subject, knowledge_profile, feedback)
+            plan_data = _write(attempt / "plan.json", plan)
+            candidate = generator.run(subject, knowledge_profile, plan, revision)
             result.update(
                 question=candidate.question.model_dump(),
                 reference_solution=candidate.solution.model_dump(exclude={"polynomial_answers"}),
-                candidate_attempt=index, verification=None,
+                candidate_attempt=index, verification=None, plan=plan_data,
                 generated_question=_write(attempt / "candidate.json", candidate),
             )
             stage("verify", index)
-            verification = verifier.run(subject, knowledge_profile, candidate, analyzer, knowledge)
+            verification = verifier.run(subject, knowledge_profile, candidate, analyzer, knowledge, plan)
             result["verification"] = _write(attempt / "verification.json", verification)
             result["attempt_summaries"].append({
                 "attempt": index, "status": verification.status, "issues": verification.issues,
@@ -93,12 +113,19 @@ def run_variant(engine: VariantEngine, source, image, output, config, progress, 
                 if verification.knowledge is None:
                     return finish("error", ["缺少新题考点记录，请重新生成"])
                 stage("export", index)
-                markdown = _result_markdown(verification.knowledge, candidate)
+                markdown = _result_markdown(plan, candidate)
                 (output / "result.md").write_text(markdown, encoding="utf-8")
                 result["stage"] = "complete"
                 return finish("passed", [])
-            feedback = verification.issues
-        return finish("verification_failed", feedback)
+            reason = verification.audit.switch_reason if verification.audit else None
+            revision = RevisionRequest(previous=candidate, issues=verification.issues, switch_reason=reason)
+            _write(attempt / "revision.json", revision)
+            if index == 3:
+                return finish("verification_failed", verification.issues)
+            if reason:
+                if not plans:
+                    return finish("needs_review", [*verification.issues, "无可用备选方案"])
+                plan, revision = plans.pop(0), None
 
     try:
         if (source is None) == (image is None):
@@ -131,7 +158,7 @@ def run_variant(engine: VariantEngine, source, image, output, config, progress, 
                 stage("ocr")
                 ocr = read_image(image, engine.config_path, config["mineru_profile"], output)
                 stage("parse")
-                original = ParserAgent(client, profile, PROMPTS).run(ocr)
+                original = ParserAgent(client, profile, PROMPTS, usage=usage).run(ocr)
                 result["warnings"] = original.warnings
                 result["source"] = _write(output / "source.json", original)
                 if problems := _issues(original):
@@ -141,7 +168,7 @@ def run_variant(engine: VariantEngine, source, image, output, config, progress, 
             if check_figure:
                 stage("figure_check")
                 try:
-                    check = FigureAgent(client, profile, PROMPTS).check(
+                    check = FigureAgent(client, profile, PROMPTS, usage=usage).check(
                         subject, figure_urls or [], engine.config_path, OpenAI,
                     )
                 except Exception as exc:
@@ -157,6 +184,8 @@ def run_variant(engine: VariantEngine, source, image, output, config, progress, 
                     subject = subject.model_copy(update={"stem": stem})
 
             return adapt(subject, knowledge, client, profile)
+    except ResponseTruncated:
+        return finish("error", ["模型精简重试后仍达到输出长度限制，请检查 Q2Q 模型的 max_tokens 配置"])
     except APIStatusError as exc:
         return finish("error", [f"模型服务请求失败（HTTP {exc.status_code}），请核对服务配置后重试"])
     except Exception as exc:
@@ -167,17 +196,17 @@ def run_variant(engine: VariantEngine, source, image, output, config, progress, 
         return finish("error", ["单题改编中断，请检查题面、模型配置与网络后重试"])
 
 
-def _result_markdown(profile: KnowledgeProfile, candidate: GeneratedQuestion) -> str:
-    lines = ["# Q2Q 新题与解答", "", "## 知识点", ""]
-    for point in profile.points:
-        role = "主考点" if point.role == "primary" else "必需次考点"
-        lines.append(f"- **{role}** · `{point.topic_id}` {point.key_point}")
+def _result_markdown(plan: GenerationPlan, candidate: GeneratedQuestion) -> str:
     question = candidate.question
-    lines.extend(["", "## 新题", "", f"**{question.type}**", "", question.stem, ""])
+    lines = ["# 新题", "", f"**{question.type}**", "", question.stem, ""]
     lines.extend(f"- {option}" for option in question.options)
     lines.extend(f"{i}. {text}" for i, text in enumerate(question.subquestions, 1))
     lines.extend(["", "## 解答", ""])
     lines.extend(f"{i}. {text}" for i, text in enumerate(candidate.solution.steps, 1))
     lines.extend(["", "**最终答案**", ""])
     lines.extend(f"{i}. {text}" for i, text in enumerate(candidate.solution.answers, 1))
+    lines.extend(["", "## 考点说明", ""])
+    for role, points in [("主考点", plan.primary), ("必要次考点", plan.secondary),
+                         ("新增次考点", [plan.option.added])]:
+        lines.extend(f"- **{role}** · `{p.point_id}` {p.key_point}" for p in points)
     return "\n".join(lines) + "\n"
