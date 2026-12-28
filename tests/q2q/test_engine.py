@@ -395,6 +395,33 @@ def run_ocr(engine, tmp_path, monkeypatch):
     return run
 
 
+def test_single_subquestion_without_parent_number_reaches_export(run_ocr, engine, tmp_path):
+    original = dict(question("两根绳分别长 3x 米和 2x 米。"), subquestions=["(1) 求总长。"])
+    generated = dict(question("长方形花园宽 y 米，长比宽多 8 米。步道占地 2y 平方米。"),
+                     subquestions=["(1) 求剩余面积并展开化简。"])
+    engine.responses["generate_question"] = dict(CANDIDATE, question=generated)
+    engine.responses["match_key_points"] = lambda p: REVISED if p["inputs"]["question"] == generated else PROFILE
+    result = run_ocr(number=None, question=original, issues=[
+        "仅识别到小题编号“(1)”，未见大题题号，无法确认是否还有其他小问。", "缺少大题题号",
+    ])
+    assert result["status"] == "passed", result["issues"]
+    assert result["source"]["question"] == original and result["question"] == generated
+    markdown = (tmp_path / "result.md").read_text(encoding="utf-8")
+    assert generated["subquestions"][0] in markdown.splitlines()
+
+
+@pytest.mark.parametrize("parts,notes,expected", [
+    (["(1) 求 x"], ["未见大题题号", "分母模糊"], ["分母模糊"]),
+    (["(1) 求 x"], ["未见大题题号，分母模糊"], ["未见大题题号，分母模糊"]),
+    (["（1）"], ["缺少大题题号"], ["小问内容为空，请核对题面"]),
+    (["(1) 求 x", "(2) 求 y"], ["无法确认是否还有其他小问"], ["无法确认是否还有其他小问"]),
+])
+def test_numbering_filter_preserves_other_doubts(run_ocr, parts, notes, expected):
+    result = run_ocr(question=dict(question("已知 x+y=1"), subquestions=parts), issues=notes)
+    assert result["status"] == "needs_review" and result["issues"] == expected
+    assert result["attempts"] == 0
+
+
 def test_ocr_resolved_spacing_reaches_generation_and_verification(run_ocr, engine):
     result = run_ocr(issues=[SPACING_NOTE])
     assert result["status"] == "passed"

@@ -6,6 +6,22 @@ from typing import Any
 from .models import KnowledgeProfile
 
 
+def _grade_terms(grade: str) -> set[int]:
+    if grade == "七年级~九年级":
+        return set(range(1, 7))
+    terms = set()
+    for part in grade.split("/"):
+        part = part.strip()
+        first = {"七年级": 1, "八年级": 3, "九年级": 5}.get(part[:3])
+        if first is None or part[3:] not in ("", "上", "下"):
+            return set()
+        if part[3:] != "下":
+            terms.add(first)
+        if part[3:] != "上":
+            terms.add(first + 1)
+    return terms
+
+
 class KnowledgeBase:
     def __init__(self, path: Path):
         content = path.read_bytes()
@@ -34,20 +50,20 @@ class KnowledgeBase:
         return [{field: topic[field] for field in fields} for topic in self.topics.values()]
 
     def candidate_points(self, profile: KnowledgeProfile) -> list[dict]:
-        terms = ["七年级上", "七年级下", "八年级上", "八年级下", "九年级上", "九年级下"]
+        terms = {tid: _grade_terms(topic["grade"]) for tid, topic in self.topics.items()}
+        # 主考点和必要次考点共同决定原题最早适用的学期。
+        limit = max((min(terms[p.topic_id], default=0) for p in profile.points), default=0)
         original = {p.point_id for p in profile.points}
         candidates = []
         for topic_id, topic in self.topics.items():
-            # 混合年级无法确定具体条目所在学期，保守跳过。
-            if topic["grade"] not in terms:
+            if not terms[topic_id] or max(terms[topic_id]) > limit:
                 continue
             supports = []
             for point in profile.points:
                 source = self.topics[point.topic_id]
-                if (point.role == "primary" and source["grade"] in terms
+                if (point.role == "primary" and terms[point.topic_id]
                         and source["domain"] == topic["domain"]
-                        and source["subdomain"] == topic["subdomain"]
-                        and terms.index(topic["grade"]) <= terms.index(source["grade"])):
+                        and source["subdomain"] == topic["subdomain"]):
                     supports.append({"topic_id": point.topic_id, "point_id": point.point_id,
                                      "key_point": point.key_point})
             if supports:

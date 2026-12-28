@@ -63,7 +63,7 @@ export function QuestionBody({ question }: { question: VariantQuestion }) {
   return <div className="space-y-2 whitespace-pre-wrap overflow-x-auto [overflow-wrap:anywhere]">
     <p><MathText text={question.stem} /></p>
     {question.options.map((text, i) => <p key={i}><MathText text={text} /></p>)}
-    {question.subquestions.map((text, i) => <p key={i}>{!/^[（(]\d+[)）]/.test(text) && "（" + (i + 1) + "）"}<MathText text={text} /></p>)}
+    {question.subquestions.map((text, i) => <p key={i}>{!/^\s*[（(]\s*\d+\s*[)）]/.test(text) && "（" + (i + 1) + "）"}<MathText text={text} /></p>)}
   </div>;
 }
 

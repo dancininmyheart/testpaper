@@ -1,5 +1,6 @@
 import json
 import logging
+import re
 from collections.abc import Iterable
 from pathlib import Path
 
@@ -21,6 +22,7 @@ from .ocr import read_image
 from .planning import build_plan, rank_options
 
 logger = logging.getLogger(__name__)
+_PART_NUMBER = re.compile(r"^\s*[（(]\s*\d+\s*[)）]")
 
 
 def _write(path: Path, model: BaseModel | dict):
@@ -31,6 +33,15 @@ def _write(path: Path, model: BaseModel | dict):
 
 def _issues(source: SourceQuestion, *, check_figure: bool = False) -> list[str]:
     issues = list(source.issues)
+    if source.question_count == 1 and source.question and len(source.question.subquestions) == 1:
+        # 仅忽略整条都在描述编号或后续小问的提醒，保留包含其他疑点的记录。
+        numbering_note = (
+            r"(?:仅识别到小题编号“?[(（]\d+[)）]”?，)?"
+            r"(?:(?:未见|缺少)大题题号(?:，无法确认是否还有其他小问)?|无法确认是否还有其他小问)。?"
+        )
+        issues = [issue for issue in issues if not re.fullmatch(numbering_note, issue.strip())]
+        if _PART_NUMBER.fullmatch(source.question.subquestions[0]):
+            issues.append("小问内容为空，请核对题面")
     if source.question_count > 1:
         issues.append("图片包含多道独立题目，请裁剪为单题后重试")
     elif source.question_count == 0 or source.question is None:
@@ -200,7 +211,10 @@ def _result_markdown(plan: GenerationPlan, candidate: GeneratedQuestion) -> str:
     question = candidate.question
     lines = ["# 新题", "", f"**{question.type}**", "", question.stem, ""]
     lines.extend(f"- {option}" for option in question.options)
-    lines.extend(f"{i}. {text}" for i, text in enumerate(question.subquestions, 1))
+    for i, text in enumerate(question.subquestions, 1):
+        if question.options or i > 1:
+            lines.append("")
+        lines.append(text if _PART_NUMBER.match(text) else f"{i}. {text}")
     lines.extend(["", "## 解答", ""])
     lines.extend(f"{i}. {text}" for i, text in enumerate(candidate.solution.steps, 1))
     lines.extend(["", "**最终答案**", ""])

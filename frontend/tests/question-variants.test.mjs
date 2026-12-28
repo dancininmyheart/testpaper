@@ -122,6 +122,52 @@ test("figure checks keep diagrams visible during review and distinguish the thre
   assert.match(review, /补充缺失的图形条件/);
 });
 
+test("source, passed and unverified questions keep their single numbered math subquestion", async (t) => {
+  const app = await createTestApp(t);
+  const { default: Detail } = await app.load("/src/pages/QuestionVariantDetail.tsx");
+  const source = {
+    type: "解答题", stem: "已知 $m=1$，解不等式。", options: [],
+    subquestions: ["(1) $\\frac{1}{2}(2x-m)>1$"],
+  };
+  const question = { ...source, stem: "设 $n=2$，解不等式。", subquestions: ["  (1) $3x-n>1$"] };
+  for (const outcome of ["passed", "verification_failed"]) {
+    const html = render(Detail, "/question-variants/:jobId", "/question-variants/v", [
+      [["question-variant", "v"], {
+        job_id: "v", status: "succeeded", outcome, issues: [], result: { source: { question: source }, question },
+      }],
+    ]);
+    assert.match(html, /原题.*已知.*\(1\).*mfrac.*设.*\(1\).*3x-n/s);
+    assert.match(html, outcome === "passed" ? /变式题/ : /候选题（未通过验题）/);
+    assert.equal(html.match(/[（(]1[)）]/g)?.length, 2);
+    assert.equal(html.match(/class="katex"/g)?.length, 4);
+  }
+});
+
+test("partial verification records still show the question without inventing a math result", async (t) => {
+  const app = await createTestApp(t);
+  const { default: Detail } = await app.load("/src/pages/QuestionVariantDetail.tsx");
+  const question = { type: "解答题", stem: "求解不等式", options: [], subquestions: ["(1) x+1>0"] };
+  const html = render(Detail, "/question-variants/:jobId", "/question-variants/v", [
+    [["question-variant", "v"], {
+      job_id: "v", status: "succeeded", outcome: "passed", issues: [],
+      result: { question, verification: { status: "passed" } },
+    }],
+  ]);
+  assert.match(html, /求解不等式.*\(1\).*验题报告/s);
+  assert.doesNotMatch(html, /整式校验通过/);
+});
+
+test("question body renders stem, options and all subquestions in order", async (t) => {
+  const app = await createTestApp(t);
+  const { QuestionBody } = await app.load("/src/components/variants/VariantControls.tsx");
+  const question = {
+    type: "解答题", stem: "选择并说明理由", options: ["A. 正数", "B. 负数"],
+    subquestions: ["（1）选出答案", "写出理由"],
+  };
+  const html = renderToStaticMarkup(h(QuestionBody, { question }));
+  assert.equal(html.replace(/<[^>]+>/g, ""), "选择并说明理由A. 正数B. 负数（1）选出答案（2）写出理由");
+});
+
 test("resolved OCR warnings stay collapsed under the source and separate from blocking issues", async (t) => {
   const app = await createTestApp(t);
   const { default: Detail } = await app.load("/src/pages/QuestionVariantDetail.tsx");

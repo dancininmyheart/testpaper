@@ -41,7 +41,7 @@ def _text(row: dict) -> str:
 
 
 def _split_labels(stem: str, pattern: re.Pattern, values: list[str], issues: list[str]):
-    """Only separate a complete ordered sequence, retaining ambiguous edits for review."""
+    """Separate complete sequences or a standalone part, flagging conflicting edits."""
     matches = list(pattern.finditer(stem))
     if not matches:
         if values:
@@ -50,6 +50,19 @@ def _split_labels(stem: str, pattern: re.Pattern, values: list[str], issues: lis
                 stem = "\n".join(lines[:-len(values)]).strip()
         return stem, values
     is_option = pattern is _OPTION
+    if not is_option and len(matches) == 1:
+        match = matches[0]
+        prefix = stem[:match.start()].strip()
+        body = stem[match.end():].strip()
+        labelled = stem[match.start():].strip()
+        if not body:
+            issues.append("小问内容为空，请核对题面")
+            return stem, values
+        if values and values not in ([body], [labelled]):
+            issues.append("题面与保存的选项或小问不一致，请核对")
+            return stem, values
+        # Without shared conditions the entire numbered question is the stem.
+        return (prefix, [labelled]) if prefix else (stem, [])
     labels = [m[1] for m in matches]
     expected = [chr(65 + i) if is_option else str(i + 1) for i in range(len(matches))]
     if labels != expected or len(matches) < 2 or not stem[:matches[0].start()].strip():

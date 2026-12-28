@@ -77,7 +77,7 @@ export interface VariantDetail extends VariantJob {
       status: "passed" | "failed" | "needs_review";
       independent: { solution: VariantSolution | null };
       knowledge: KnowledgeProfile | null;
-      math_check: { status: "verified" | "not_applicable" | "error"; detail: string };
+      math_check?: { status: "verified" | "not_applicable" | "error"; detail: string } | null;
       plan_check?: { primary_ok: boolean; secondary_ok: boolean; added_ok: boolean; issues: string[] } | null;
       audit: {
         answers_equivalent: boolean;

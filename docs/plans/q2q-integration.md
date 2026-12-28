@@ -4,7 +4,7 @@
 
 ## 实施记录
 
-当前改编规则来自 [Q2Q 1e7eddc](https://github.com/ch-666-six/Q2Q_20261213/tree/1e7eddc6f98acca371d2eb3253796b92025747a3)。系统先规划新增考点及其插入位置，再按方案生成并独立验题。课程知识点已覆盖主要数学任务时，设参数、换元或整体代入等解法记录在解题思路或数学关系中，不因解法缺少独立条目而转人工复核。
+当前改编规则来自 [Q2Q ce1b80f](https://github.com/ch-666-six/Q2Q_20261213/tree/ce1b80ff28185638ff5b0e24497407857e0a5beb)。系统先规划新增考点及其插入位置，再按方案生成并独立验题。课程知识点已覆盖主要数学任务时，设参数、换元或整体代入等解法记录在解题思路或数学关系中，不因解法缺少独立条目而转人工复核。
 
 两种入口已接入。操作和配置见[使用指南](../platform_user_guide.md)。下文保留设计时的评审记录。实际接口见[蓝图](../../backend/api/routers/question_variants.py)，任务表由迁移 0007 创建。结果路径按任务 ID 和执行轮次计算，不另存 result_ref。请求摘要用 input_hash，输入快照用 payload_json。详情按权限返回原图地址和修订权限。
 
@@ -55,6 +55,7 @@ flowchart TD
 - [PaperService.approve_questions](../../backend/application/paper_service.py) 将编辑后的内容存入数据库，随后进入 `review_answers` 或 `ready`。[现有一致性测试](../../tests/platform/test_review_question_consistency.py) 要求教师修改优先。首版建议在 `review_answers`、`ready`、`completed`、`paper_ready` 开放新提交，其他状态仍能看已有记录。服务端检查项目与题号的归属，未确认草稿不能提交。
 - 从 `PaperRepository.get_questions(project_id)` 读取，复用审查页的正文优先级。取 `content`、`raw.options`、`raw.sub_questions` 和父子关系，按原顺序生成 [Question](https://github.com/ch-666-six/Q2Q_20261213/blob/077641a23a8a170ddf997598be09cd6cf605fd5a/q2q/models.py) 的 `stem/options/subquestions`。禁用旧 OCR 产物覆盖、页面草稿直传和把小问拼平的[整卷适配器](../../backend/application/exam_generation_service.py)。
 - 本地 [MinerU 提示词](../../backend/application/mineru_extraction.py) 允许选项已在正文。仅在可确定对应时去重。独立子题若依赖母题，补全公共条件并以整道题为单位预览。无法无损拆分、缺图形条件或题型不明时转复核。明确的 `fill/solve` 映射为填空题/解答题，`choice` 本身无法区分单选与多选，需教师确认。只改本次输入副本。
+- 仅有一个带编号的小问且条件完整时，保留原编号。图片解析不因缺大题号或不确定是否还有其他小问而单独触发复核。前端和 Markdown 按题干、选项、小问依次输出。
 - 例如第 12 题含两个小问，教师已将原式的减号修正为加号。预览和分析必须使用加号，保留两个独立小问。候选只剩一个小问即验题失败。原题答案、学生作答、姓名和评分均无需发送给模型。
 
 ### 上游能力与本地分工
@@ -63,7 +64,7 @@ flowchart TD
 | --- | --- |
 | 输入与解析 | 将上游 `Pipeline.run(image)` 拆为图片准备和共用的结构化处理入口。复用本地 MinerU 客户端获取 Markdown 与受控图片引用，接 Q2Q Parser。项目题省略这两步。保留题数、缺图、未知题型、解析问题等同一组检查 |
 | 知识点 | [课程库](../../Test_to_Test_Paper_Generation/exam_generator/knowledge.json) 按 `topic_id` 和考点原文核实引用，按主题内从 1 开始的顺序分配 `point_id`，如 `A1-2-3`。重复、无法核对或缺主考点时转复核。跨任务比较编号前先比对 `knowledge_sha256` |
-| 方案规划 | [候选筛选](../../backend/infrastructure/ai/q2q/knowledge.py) 限同领域、同分支、学期不晚于所服务主考点的条目，排除学期不明确的主题和原题全部考点。模型按临时 `candidate_id` 选择配对。[排序](../../backend/infrastructure/ai/q2q/planning.py) 依次优先新增步骤少、阅读量不增加、同主题和候选顺序靠前的方案，按新增点编号去重，最多保留三个 |
+| 方案规划 | [候选筛选](../../backend/infrastructure/ai/q2q/knowledge.py) 限与所服务主考点同领域、同分支的条目，排除原题已有考点和无法解析年级的候选。整学年、斜杠分隔的多个年级及“七年级~九年级”按所含学期展开。取各主考点和必要次考点最早适用学期中的最晚值作为上限，候选的最晚适用学期不得超过该上限。模型按临时 `candidate_id` 选择配对。[排序](../../backend/infrastructure/ai/q2q/planning.py) 依次优先新增步骤少、阅读量不增加、同主题和候选顺序靠前的方案，按新增点编号去重，最多保留三个 |
 | 生成与验题 | 盲解仅看新题。[验题器](../../backend/infrastructure/ai/q2q/agents/verifier.py) 独立匹配新题考点并核对方案。模型检查学生获取关键关系的方式是否改变，纯化简题检查运算结构，并核实新增点是否不可绕过。继续核对题型、选项、小问数、条件、难度、答案等价性和[整式校验](../../backend/infrastructure/ai/q2q/math_checks.py) |
 | 校验覆盖 | 对主考点 A1-2 中的“整式的加减（合并同类项、去括号）”，缺少可核验等式或答案不得通过。其余题显示 `verified/error/not_applicable` 的真实含义。保留表达式白名单与复杂度限制 |
 | 模型与配置 | 在 `backend/infrastructure/ai/` 适配现有 profile 和 mock，保留 JSON Schema、截断检测和有限纠错。配置采用服务端白名单。只由一层负责网络重试。不照搬 CLI、凭证、输出目录或整份 YAML |

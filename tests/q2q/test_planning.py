@@ -51,6 +51,44 @@ def test_point_ids_and_candidates_are_scoped_to_original_primary(knowledge):
     assert all([p["point_id"] for p in c["supports"]] == ["A-1"] for c in candidates)
 
 
+@pytest.mark.parametrize("source_grade, candidate_grade, eligible", [
+    ("八年级上 / 九年级下", "七年级下", True),
+    ("八年级上/九年级下", "八年级下", False),
+    ("八年级上", "七年级下/八年级上", True),
+    ("八年级上", "七年级下/八年级下", False),
+    ("八年级", "八年级上", True),
+    ("八年级上", "八年级", False),
+    ("八年级下", "八年级", True),
+    ("七年级~九年级", "七年级上", True),
+    ("七年级~九年级", "七年级下", False),
+    ("九年级上", "七年级~九年级", False),
+    ("九年级下", "七年级~九年级", True),
+    ("七年级下/未知", "七年级上", False),
+    ("九年级下", "七年级上/未知", False),
+])
+def test_candidate_latest_term_must_fit_source_earliest_term(knowledge, source_grade, candidate_grade, eligible):
+    knowledge.topics["A"]["grade"] = source_grade
+    knowledge.topics["B"]["grade"] = candidate_grade
+    source = profile()
+    assert not knowledge.check(source, ["A"])
+    candidates = knowledge.candidate_points(source)
+    assert any(c["topic_id"] == "B" for c in candidates) is eligible
+
+
+def test_required_secondary_can_raise_term_limit_but_cannot_be_a_support(knowledge):
+    knowledge.topics["B"]["grade"] = "八年级上/八年级下"
+    source = profile(secondary=())
+    assert not knowledge.check(source, ["A"])
+    assert not any(c["topic_id"] == "B" for c in knowledge.candidate_points(source))
+
+    source = profile(secondary=("后续内容",))
+    source.points[-1].topic_id = "C"
+    assert not knowledge.check(source, ["A", "C"])
+    candidates = [c for c in knowledge.candidate_points(source) if c["topic_id"] == "B"]
+    assert [c["point_id"] for c in candidates] == ["B-1", "B-2"]
+    assert all([p["point_id"] for p in c["supports"]] == ["A-1"] for c in candidates)
+
+
 def test_mismatched_id_and_repeated_reference_are_rejected(knowledge):
     source = profile(secondary=("加法", "减法"))
     source.points[-1].point_id = "A-3"

@@ -138,9 +138,9 @@ export default function VariantReport({ job }: { job: VariantDetail }) {
         <CheckItem label="考点与难度" value={audit.demand_preserved} />
       </dl>}
       {result.generated_question?.scenario_difference && <p>{result.plan ? "改编说明" : "情境变化"} · <MathText text={result.generated_question.scenario_difference} /></p>}
-      <p className="bg-slate-50 rounded-btn p-3">
+      {check.math_check && <p className="bg-slate-50 rounded-btn p-3">
         <strong>整式校验{mathLabels[check.math_check.status]}</strong> · <MathText text={check.math_check.detail} />
-      </p>
+      </p>}
       {check.independent?.solution && <Solution title="查看独立解答" solution={check.independent.solution} />}
       <p className="text-xs text-slate-500">模型仅根据新题题面独立求解，再与参考解答核对。整式校验仅适用于支持的表达式，请在使用前复核。</p>
     </section>}

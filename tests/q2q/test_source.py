@@ -28,6 +28,28 @@ def test_recover_labels_from_mineru_without_splitting_coordinates():
     assert source(row("已知 x。（1）求 x；（2）求 y"))["question"]["subquestions"] == ["求 x；", "求 y"]
 
 
+@pytest.mark.parametrize("saved", [[], ["求 x"], ["（1）求 x"]])
+def test_single_numbered_part_is_kept_once(saved):
+    result = source(row("已知 x+1=2：\n（1）求 x", sub_questions=saved))
+    assert not result["issues"]
+    assert result["question"]["stem"] == "已知 x+1=2："
+    assert result["question"]["subquestions"] == ["（1）求 x"]
+
+
+def test_standalone_part_can_be_its_own_stem():
+    result = source(row("(2) 计算 3x+2x"))
+    assert not result["issues"]
+    assert result["question"]["stem"] == "(2) 计算 3x+2x"
+    assert result["question"]["subquestions"] == []
+
+
+def test_single_part_exception_does_not_hide_incomplete_or_conflicting_content():
+    assert source(row("已知 x+1=2：(1)"))["issues"]
+    assert source(row("题干：(1) 求 x", sub_questions=["求 y"]))["issues"]
+    assert source(row("题干：(1) 求 x；(3) 求 y"))["issues"]
+    assert source(row("选择一项 A. 甲", "单选题"))["issues"]
+
+
 def test_incomplete_options_are_reviewable_instead_of_failing_model_validation():
     result = source(row("请选择", "单选题", options=["A. 甲", ""]))
     assert result["issues"]
