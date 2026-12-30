@@ -9,13 +9,21 @@ def rank_options(options: list[PlanOption], candidates: list[dict]) -> list[Plan
         pair = option.added.point_id, option.supports.point_id
         if pair not in order:
             continue
-        score = (option.added_steps, option.reading_increase,
+        score = (option.change_type == "间接提取", option.added_steps, option.reading_increase,
                  option.added.topic_id != option.supports.topic_id, order[pair])
         ranked.append((score, option))
-    unique = {}
+    diverse, alternatives = {}, []
+    seen = set()
     for _, option in sorted(ranked, key=lambda item: item[0]):
-        unique.setdefault(option.added.point_id, option)
-    return list(unique.values())[:3]
+        key = "".join(option.reconstruction.split())
+        if key in seen:
+            continue
+        seen.add(key)
+        if option.change_type in diverse:
+            alternatives.append(option)
+        else:
+            diverse[option.change_type] = option
+    return [*diverse.values(), *alternatives][:3]
 
 
 def _points(profile: KnowledgeProfile, role: str) -> list[PointRef]:
@@ -25,7 +33,7 @@ def _points(profile: KnowledgeProfile, role: str) -> list[PointRef]:
 
 def build_plan(profile: KnowledgeProfile, option: PlanOption) -> GenerationPlan:
     return GenerationPlan(primary=_points(profile, "primary"), secondary=_points(profile, "essential_secondary"),
-                          core_relations=profile.mathematical_relations, option=option)
+                          core_relations=[option.core_method], option=option)
 
 
 def check_points(plan: GenerationPlan, profile: KnowledgeProfile) -> PlanCheck:

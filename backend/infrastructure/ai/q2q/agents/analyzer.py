@@ -1,5 +1,6 @@
 from .base import BaseAgent
 from ..knowledge import KnowledgeBase
+from ..novelty import question_key
 from ..models import KnowledgeProfile, PlanOption, Question, TopicSelection, Variations
 
 
@@ -28,7 +29,10 @@ class AnalyzerAgent(BaseAgent):
                                       supports=p, **choice.model_dump(exclude={"candidate_id"})))
         return options
 
-    def run(self, question: Question, knowledge: KnowledgeBase) -> KnowledgeProfile:
+    def run(self, question: Question, knowledge: KnowledgeBase, *, cache=None) -> KnowledgeProfile:
+        key = question_key(question)
+        if cache is not None and key in cache:
+            return cache[key]
         inputs = {"question": question.model_dump()}
         selection = self._ask("select_topics", {
             **inputs, "topic_index": knowledge.summary(),
@@ -46,4 +50,6 @@ class AnalyzerAgent(BaseAgent):
             **inputs, "candidate_topics": [knowledge.topics[key] for key in valid],
         }, KnowledgeProfile)
         profile.issues.extend(issues + knowledge.check(profile, valid))
+        if cache is not None and not profile.issues:
+            cache[key] = profile
         return profile

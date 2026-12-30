@@ -31,6 +31,9 @@ export interface GenerationPlan {
   option: {
     added: PointRef;
     supports: PointRef;
+    core_method?: string;
+    change_type?: "条件组合" | "运算结构" | "间接提取";
+    reconstruction?: string;
     insertion: string;
     justification: string;
     added_steps: number;
@@ -80,6 +83,8 @@ export interface VariantDetail extends VariantJob {
       math_check?: { status: "verified" | "not_applicable" | "error"; detail: string } | null;
       plan_check?: { primary_ok: boolean; secondary_ok: boolean; added_ok: boolean; issues: string[] } | null;
       audit: {
+        novelty_sufficient?: boolean;
+        source_recoverable_after_added_step?: boolean;
         answers_equivalent: boolean;
         solution_valid: boolean;
         conditions_complete: boolean;

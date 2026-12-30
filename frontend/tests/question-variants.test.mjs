@@ -222,6 +222,7 @@ test("planning progress, proposed changes and independent plan checks use the cu
   const current = view(result);
   assert.match(current, /A1-4-3.*需通分/s);
   assert.match(current, /命题方案.*A1-4-4.*分式方程.*先求出.*katex.*确定分母/s);
+  assert.doesNotMatch(current, /核心解法|重构类型|题面重构|题面新颖性|完成新增步骤后仍区别于原题/);
   for (const label of ["主考点保留", "次考点匹配", "新增考点匹配", "条件或运算结构重构"]) {
     assert.match(current, new RegExp(label + "</dt><dd[^>]*>通过"));
   }
@@ -238,6 +239,33 @@ test("planning progress, proposed changes and independent plan checks use the cu
   const incomplete = view(result, ["未核实条件变化"]);
   assert.doesNotMatch(incomplete, /情境变化<\/dt>/);
   assert.match(incomplete, /条件或运算结构重构<\/dt><dd[^>]*>未通过/);
+});
+
+test("novelty plans render formulas and reject a return to the source after the added step", async (t) => {
+  const app = await createTestApp(t);
+  const { default: Report } = await app.load("/src/components/variants/VariantReport.tsx");
+  const option = {
+    supports: { point_id: "A1-4-3", key_point: "分式的四则运算" },
+    added: { point_id: "A1-4-4", key_point: "分式方程" },
+    core_method: "通分后求 $x+y$", change_type: "条件组合", reconstruction: "改为求 $x-y$",
+    insertion: "由分式方程求出未知数", justification: "确定分母",
+  };
+  const view = (novelty_sufficient, source_recoverable_after_added_step) => {
+    const audit = { novelty_sufficient, source_recoverable_after_added_step, scenario_compliant: true };
+    const result = { plan: { option }, verification: { audit } };
+    return renderToStaticMarkup(h(Report, { job: { status: "succeeded", result } }));
+  };
+  const passed = view(true, false);
+  assert.match(passed, /核心解法 · .*通分后求 .*katex/);
+  assert.match(passed, /重构类型 · 条件组合/);
+  assert.match(passed, /题面重构 · .*改为求 .*katex/);
+  assert.equal(passed.match(/class="katex"/g)?.length, 2);
+  const failed = view(false, true);
+  for (const label of ["题面新颖性", "完成新增步骤后仍区别于原题"]) {
+    assert.match(passed, new RegExp(label + "</dt><dd[^>]*>通过"));
+    assert.match(failed, new RegExp(label + "</dt><dd[^>]*>未通过"));
+  }
+  assert.match(view(false, false), /完成新增步骤后仍区别于原题<\/dt><dd[^>]*>通过/);
 });
 
 test("verify outcome and server permission before exporting even when a candidate exists", async (t) => {

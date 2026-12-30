@@ -38,11 +38,14 @@ function Points({ profile }: { profile: KnowledgeProfile }) {
 }
 
 function Plan({ plan }: { plan: GenerationPlan }) {
-  const { added, supports, insertion, justification } = plan.option;
+  const { added, supports, core_method, change_type, reconstruction, insertion, justification } = plan.option;
   return <section className="space-y-2 border border-slate-200 bg-white rounded-card p-5 overflow-x-auto">
     <h2 className="font-bold text-base">命题方案</h2>
     <p>新增次考点 · {added.point_id} <MathText text={added.key_point} /></p>
     <p>关联主考点 · {supports.point_id} <MathText text={supports.key_point} /></p>
+    {core_method && <p>核心解法 · <MathText text={core_method} /></p>}
+    {change_type && <p>重构类型 · {change_type}</p>}
+    {reconstruction && <p>题面重构 · <MathText text={reconstruction} /></p>}
     <p>改编方式 · <MathText text={insertion} /></p>
     <p>选点理由 · <MathText text={justification} /></p>
   </section>;
@@ -134,6 +137,9 @@ export default function VariantReport({ job }: { job: VariantDetail }) {
         {result.plan || audit.scenario_compliant != null
           ? <CheckItem label="条件或运算结构重构" value={audit.scenario_compliant ?? false} />
           : <CheckItem label="情境变化" value={audit.scenario_changed} />}
+        <CheckItem label="题面新颖性" value={audit.novelty_sufficient} />
+        {audit.source_recoverable_after_added_step != null &&
+          <CheckItem label="完成新增步骤后仍区别于原题" value={!audit.source_recoverable_after_added_step} />}
         <CheckItem label="条件完整" value={audit.conditions_complete} />
         <CheckItem label="考点与难度" value={audit.demand_preserved} />
       </dl>}

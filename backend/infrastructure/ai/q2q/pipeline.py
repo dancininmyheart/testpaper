@@ -18,6 +18,7 @@ from .agents.parser import ParserAgent
 from .agents.verifier import VerifierAgent
 from .knowledge import KnowledgeBase
 from .models import GeneratedQuestion, GenerationPlan, RevisionRequest, SourceQuestion
+from .novelty import question_key
 from .ocr import read_image
 from .planning import build_plan, rank_options
 
@@ -100,6 +101,9 @@ def run_variant(engine: VariantEngine, source, image, output, config, progress, 
             return finish("needs_review", [reason])
 
         plan, revision = plans.pop(0), None
+        profile_cache = {}
+        rejected_questions = set()
+        previous_conflict = None
         for index in range(1, 4):
             stage("generate", index)
             attempt = output / f"attempt-{index:02d}"
@@ -113,7 +117,13 @@ def run_variant(engine: VariantEngine, source, image, output, config, progress, 
                 generated_question=_write(attempt / "candidate.json", candidate),
             )
             stage("verify", index)
-            verification = verifier.run(subject, knowledge_profile, candidate, analyzer, knowledge, plan)
+            verification = verifier.run(subject, knowledge_profile, candidate, analyzer, knowledge, plan,
+                                        profile_cache=profile_cache)
+            key = question_key(candidate.question)
+            repeated = key in rejected_questions
+            if repeated:
+                verification.status = "failed"
+                verification.issues.append("重复使用已因题面问题被拒绝的候选，请重新构造")
             result["verification"] = _write(attempt / "verification.json", verification)
             result["attempt_summaries"].append({
                 "attempt": index, "status": verification.status, "issues": verification.issues,
@@ -128,8 +138,22 @@ def run_variant(engine: VariantEngine, source, image, output, config, progress, 
                 (output / "result.md").write_text(markdown, encoding="utf-8")
                 result["stage"] = "complete"
                 return finish("passed", [])
-            reason = verification.audit.switch_reason if verification.audit else None
-            revision = RevisionRequest(previous=candidate, issues=verification.issues, switch_reason=reason)
+            audit = verification.audit
+            reason = audit.switch_reason if audit else None
+            conflict = verification.plan_check.issues if verification.plan_check else []
+            novelty_failed = audit and not audit.novelty_sufficient
+            rebuild = repeated or bool(conflict) or (audit and (
+                novelty_failed or not audit.scenario_compliant or not audit.demand_preserved))
+            if rebuild:
+                rejected_questions.add(key)
+            if not reason and plans:
+                if repeated or novelty_failed:
+                    reason = "题面重复，切换方案"
+                elif conflict and conflict == previous_conflict:
+                    reason = "连续出现相同考点冲突，切换方案"
+            previous_conflict = conflict
+            revision = RevisionRequest(previous=candidate, issues=verification.issues, switch_reason=reason,
+                                       mode="rebuild" if rebuild or reason else "repair")
             _write(attempt / "revision.json", revision)
             if index == 3:
                 return finish("verification_failed", verification.issues)
@@ -137,6 +161,7 @@ def run_variant(engine: VariantEngine, source, image, output, config, progress, 
                 if not plans:
                     return finish("needs_review", [*verification.issues, "无可用备选方案"])
                 plan, revision = plans.pop(0), None
+                previous_conflict = None
 
     try:
         if (source is None) == (image is None):

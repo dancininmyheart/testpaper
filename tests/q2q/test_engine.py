@@ -42,6 +42,8 @@ def analyze_question(payload, original=PROFILE, revised=REVISED):
 def variation(payload, key=MULTIPLICATION["key_point"], steps=1):
     row = next(c for c in payload["inputs"]["candidates"] if c["新增"] == key)
     return {"candidate_id": row["id"], "insertion": "根据长宽计算总面积",
+            "core_method": "展开后合并同类项", "change_type": "条件组合",
+            "reconstruction": f"根据长宽与步道面积重组条件，使用{key}",
             "justification": "需先展开乘积再合并同类项", "added_steps": steps, "reading_increase": True}
 
 
@@ -56,6 +58,7 @@ RESPONSES = {
         "invalid_question": False, "issues": [],
     },
     "audit_candidate": {
+        "novelty_sufficient": True, "source_recoverable_after_added_step": False,
         "answers_equivalent": True, "solution_valid": True, "scenario_compliant": True,
         "conditions_complete": True, "demand_preserved": True, "issues": [], "uncertainties": [],
     },
@@ -219,6 +222,9 @@ def test_project_question_blind_verification_and_export(engine, tmp_path, monkey
     assert engine.calls[4]["inputs"] == {"question": CANDIDATE["question"]}
     assert ("plan", 0) in engine.stages
     assert result["plan"] == engine.calls[3]["inputs"]["plan"] == engine.calls[-1]["inputs"]["plan"]
+    assert result["plan"]["core_relations"] == ["展开后合并同类项"]
+    assert engine.calls[3]["inputs"]["difficulty_basis"] == PROFILE["difficulty_basis"]
+    assert "knowledge" not in engine.calls[3]["inputs"]
     assert result["plan"]["option"]["added"]["point_id"] == "A1-2-4"
     assert result["verification"]["plan_check"]["issues"] == []
     assert result["knowledge"]["points"][0]["point_id"] == "A1-2-3"
@@ -255,6 +261,58 @@ def test_correction_and_early_success(engine):
     result = engine.run()
     assert result["status"] == "passed"
     assert result["attempts"] == 2
+    revision = next(c["inputs"]["revision"] for c in engine.calls if "revision" in c["inputs"])
+    assert revision["mode"] == "repair"
+    assert sum(c["task"] == "match_key_points" for c in engine.calls) == 2
+    assert sum(c["task"] == "solve_independently" for c in engine.calls) == 2
+
+
+def test_verifier_rejects_a_copy_despite_positive_model_audit(engine, tmp_path):
+    engine.responses["generate_question"] = dict(CANDIDATE, question=SOURCE["question"])
+    result = engine.run()
+    assert result["status"] == "verification_failed"
+    assert "新题与原题完全重复" in result["issues"]
+    assert result["verification"]["audit"]["novelty_sufficient"] is False
+    assert not (tmp_path / "result.md").exists()
+
+
+def test_recoverable_source_requires_rebuild_and_rejected_candidate_cannot_pass(engine, tmp_path):
+    def audit(_):
+        return dict(RESPONSES["audit_candidate"], source_recoverable_after_added_step=(
+            sum(c["task"] == "audit_candidate" for c in engine.calls) == 1))
+
+    engine.responses["audit_candidate"] = audit
+    result = engine.run()
+    assert result["status"] == "verification_failed" and result["attempts"] == 3
+    first, second, third = result["attempt_summaries"]
+    assert "完成新增步骤后可还原原题" in first["issues"]
+    assert all(any("重复使用" in issue for issue in s["issues"]) for s in (second, third))
+    revision = json.loads((tmp_path / "attempt-01/revision.json").read_text(encoding="utf-8"))
+    assert revision["mode"] == "rebuild" and not revision["switch_reason"]
+    assert not (tmp_path / "result.md").exists()
+
+
+def test_novelty_failure_switches_to_another_reconstruction_with_same_point(engine, tmp_path):
+    def suggest(payload):
+        option = variation(payload)
+        return {"options": [option, dict(option, reconstruction="先计算两个区域的面积差", change_type="运算结构")]}
+
+    def generate(payload):
+        if payload["inputs"]["plan"]["option"]["change_type"] == "条件组合":
+            return dict(CANDIDATE, question=question("求 y(y+8)-2y 的值。"))
+        return CANDIDATE
+
+    def audit(payload):
+        return dict(RESPONSES["audit_candidate"], novelty_sufficient=(
+            payload["inputs"]["plan"]["option"]["change_type"] == "运算结构"))
+
+    engine.responses.update(suggest_variations=suggest, generate_question=generate, audit_candidate=audit)
+    result = engine.run()
+    assert result["status"] == "passed" and result["attempts"] == 2
+    revision = json.loads((tmp_path / "attempt-01/revision.json").read_text(encoding="utf-8"))
+    assert revision["switch_reason"] == "题面重复，切换方案"
+    assert result["plan"]["option"]["change_type"] == "运算结构"
+    assert all("revision" not in c["inputs"] for c in engine.calls if c["task"] == "generate_question")
 
 
 def test_truncated_plan_retries_with_shortlist_and_no_thinking(engine, tmp_path):
@@ -318,7 +376,7 @@ def test_length_retry_still_restricts_choice_to_compact_candidates(engine, tmp_p
     assert not any(c["task"] == "generate_question" for c in engine.calls)
 
 
-def test_switch_plan_only_for_structural_problem(engine, tmp_path):
+def test_explicit_switch_for_structural_problem(engine, tmp_path):
     def suggest(payload):
         return {"options": [variation(payload), variation(payload, "单项式的概念（系数、次数）", steps=0)]}
 
@@ -327,7 +385,12 @@ def test_switch_plan_only_for_structural_problem(engine, tmp_path):
             return dict(RESPONSES["audit_candidate"], switch_reason="该选点无需参与求解")
         return RESPONSES["audit_candidate"]
 
-    engine.responses.update(suggest_variations=suggest, audit_candidate=audit)
+    def generate(payload):
+        if payload["inputs"]["plan"]["option"]["added"]["point_id"] == "A1-2-1":
+            return dict(CANDIDATE, question=question("化简 3y+5y"))
+        return CANDIDATE
+
+    engine.responses.update(suggest_variations=suggest, audit_candidate=audit, generate_question=generate)
     result = engine.run()
     assert result["status"] == "passed" and result["attempts"] == 2
     first, second = [c["inputs"] for c in engine.calls if c["task"] == "generate_question"]
@@ -343,6 +406,22 @@ def test_exhausted_plans_keep_last_candidate_for_review(engine, tmp_path):
     assert result["status"] == "needs_review" and result["attempts"] == 1
     assert "无可用备选方案" in result["issues"]
     assert result["question"] == CANDIDATE["question"] and not (tmp_path / "result.md").exists()
+
+
+def test_consecutive_point_conflicts_switch_only_after_second_distinct_rejection(engine, tmp_path):
+    def suggest(payload):
+        return {"options": [variation(payload), variation(payload, "单项式的概念（系数、次数）", steps=0)]}
+
+    questions = iter([question("化简 3y+5y"), question("求 2y+7y 的值"), CANDIDATE["question"]])
+    engine.responses.update(suggest_variations=suggest,
+                            generate_question=lambda _: dict(CANDIDATE, question=next(questions)))
+    result = engine.run()
+    assert result["status"] == "passed" and result["attempts"] == 3
+    first, second, third = [c["inputs"] for c in engine.calls if c["task"] == "generate_question"]
+    assert first["plan"] == second["plan"] != third["plan"]
+    assert second["revision"]["mode"] == "rebuild" and "revision" not in third
+    revision = json.loads((tmp_path / "attempt-02/revision.json").read_text(encoding="utf-8"))
+    assert revision["switch_reason"] == "连续出现相同考点冲突，切换方案"
 
 
 def test_interrupted_second_verification_never_reuses_previous_report(engine, tmp_path):
@@ -517,17 +596,15 @@ def test_must_keep_all_original_points_and_roles(engine, tmp_path):
 
 
 def test_same_points_trigger_feedback_then_new_point_passes(engine):
-    def analyze(payload):
-        if sum(call["task"] == "generate_question" for call in engine.calls) < 2:
-            return PROFILE
-        return analyze_question(payload)
+    first = dict(CANDIDATE, question=question("化简 3y+5y"))
+    engine.responses["generate_question"] = lambda p: CANDIDATE if "revision" in p["inputs"] else first
 
-    engine.responses["match_key_points"] = analyze
     result = engine.run()
     assert result["status"] == "passed" and result["attempts"] == 2
     attempts = [call["inputs"] for call in engine.calls if call["task"] == "generate_question"]
     assert attempts[1]["plan"] == attempts[0]["plan"]
-    assert attempts[1]["revision"]["previous"] == CANDIDATE
+    assert attempts[1]["revision"]["previous"] == first
+    assert attempts[1]["revision"]["mode"] == "rebuild"
     assert any("未按方案新增考点" in text for text in attempts[1]["revision"]["issues"])
 
 

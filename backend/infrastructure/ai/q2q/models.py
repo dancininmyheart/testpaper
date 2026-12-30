@@ -75,6 +75,9 @@ class KnowledgeProfile(Data):
 
 
 class VariationDetails(Data):
+    core_method: str = Field(min_length=1)
+    reconstruction: str = Field(min_length=1)
+    change_type: Literal["条件组合", "运算结构", "间接提取"]
     insertion: str = Field(min_length=1)
     justification: str = Field(min_length=1)
     added_steps: int = Field(ge=0, le=1)
@@ -105,7 +108,7 @@ class Variations(Data):
 
 class GenerationPlan(Data):
     target_type: str = "保持原题求解目标类型"
-    allowed_change: str = "仅改变插入步骤，保持核心解法，不增加独立任务"
+    allowed_change: str = "保留核心数学思想，可同时重构主要条件和所求式，不增加独立任务"
     primary: List[PointRef]
     secondary: List[PointRef]
     core_relations: List[str]
@@ -135,6 +138,7 @@ class GeneratedQuestion(Data):
 
 
 class RevisionRequest(Data):
+    mode: Literal["repair", "rebuild"] = "repair"
     previous: GeneratedQuestion
     issues: List[str]
     switch_reason: Optional[str] = None
@@ -154,6 +158,8 @@ class IndependentSolution(Data):
 
 
 class Audit(Data):
+    novelty_sufficient: bool
+    source_recoverable_after_added_step: bool
     answers_equivalent: bool
     solution_valid: bool
     scenario_changed: Optional[bool] = None

@@ -3,6 +3,7 @@ from .base import BaseAgent
 from ..knowledge import KnowledgeBase
 from ..math_checks import check_polynomials
 from ..planning import check_points
+from ..novelty import copied_structure
 from ..models import (Audit, GeneratedQuestion, GenerationPlan, IndependentSolution, KnowledgeProfile,
                       MathCheck, Question, VerificationReport)
 
@@ -11,7 +12,8 @@ class VerifierAgent(BaseAgent):
     name = "verifier"
 
     def run(self, source: Question, profile: KnowledgeProfile, candidate: GeneratedQuestion,
-            analyzer: AnalyzerAgent, knowledge: KnowledgeBase, plan: GenerationPlan) -> VerificationReport:
+            analyzer: AnalyzerAgent, knowledge: KnowledgeBase, plan: GenerationPlan, *,
+            profile_cache=None) -> VerificationReport:
         independent = self._ask("solve_independently", {
             "question": candidate.question.model_dump(),
         }, IndependentSolution)
@@ -22,7 +24,7 @@ class VerifierAgent(BaseAgent):
                                       knowledge=None, math_check=math_check, audit=None,
                                       issues=independent.issues or ["未得到可复核的独立解答"])
 
-        new_profile = analyzer.run(candidate.question, knowledge)
+        new_profile = analyzer.run(candidate.question, knowledge, cache=profile_cache)
         math_check = check_polynomials(independent.polynomial_problem, independent.solution, candidate)
         requires_polynomials = any(
             p.topic_id == "A1-2" and p.key_point == "整式的加减（合并同类项、去括号）"
@@ -37,10 +39,18 @@ class VerifierAgent(BaseAgent):
             "plan": plan.model_dump(),
         }, Audit)
         failures = list(audit.issues)
+        copied = copied_structure(source, candidate.question)
+        if copied:
+            failures.append(copied)
+        if copied or audit.source_recoverable_after_added_step:
+            audit.novelty_sufficient = False
+        if audit.source_recoverable_after_added_step:
+            failures.append("完成新增步骤后可还原原题")
         criteria = (
             (audit.answers_equivalent, "参考解答与独立答案不等价"),
             (audit.solution_valid, "解答有错误、遗漏或与结构化答案不一致"),
             (audit.scenario_compliant, "情景不符合命题方案"),
+            (audit.novelty_sufficient, "新题与原题重复程度过高，需重构题面"),
             (audit.conditions_complete, "新题条件缺失或冲突"),
             (audit.demand_preserved, "核心考点、新增考点的必要性、推理变化或难度不符合要求"),
         )

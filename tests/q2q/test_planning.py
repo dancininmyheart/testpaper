@@ -36,8 +36,10 @@ def profile(primary=("加法",), secondary=("减法",)):
                             difficulty_basis="", issues=[])
 
 
-def option(candidate, steps=0, reading=False):
+def option(candidate, steps=0, reading=False, *, change_type="条件组合", reconstruction=None):
     return PlanOption(added={k: candidate[k] for k in ("topic_id", "point_id", "key_point")},
+                      core_method="合并同类项", change_type=change_type,
+                      reconstruction=reconstruction or f"从{candidate['key_point']}中提取条件",
                       supports=candidate["supports"][0], insertion="替换一步", justification="约束条件",
                       added_steps=steps, reading_increase=reading)
 
@@ -105,7 +107,7 @@ def test_duplicate_key_in_same_topic_cannot_receive_two_ids(tmp_path):
         KnowledgeBase(path)
 
 
-def test_ranking_keeps_best_per_added_point_and_caps_backups(knowledge):
+def test_ranking_keeps_best_per_reconstruction_and_caps_backups(knowledge):
     source = profile()
     assert not knowledge.check(source, ["A"])
     candidates = knowledge.candidate_points(source)
@@ -113,6 +115,35 @@ def test_ranking_keeps_best_per_added_point_and_caps_backups(knowledge):
     choices = [option(same, steps=1), option(last, steps=1), option(other, reading=True),
                option(earlier), option(same)]
     assert rank_options(choices, candidates) == [option(same), option(earlier), option(other, reading=True)]
+
+
+def test_distinct_reconstructions_can_use_same_point_and_prefer_diverse_changes(knowledge):
+    source = profile()
+    assert not knowledge.check(source, ["A"])
+    candidates = knowledge.candidate_points(source)
+    first = option(candidates[0], reconstruction="重组长和宽")
+    backup = option(candidates[0], reconstruction="重组面积和宽")
+    indirect = option(candidates[1], change_type="间接提取")
+    expression = option(candidates[2], steps=1, change_type="运算结构")
+    assert rank_options([indirect, first, backup, expression], candidates) == [first, expression, indirect]
+    assert rank_options([first, backup], candidates) == [first, backup]
+
+
+def test_duplicate_reconstructions_ignore_whitespace_and_point_id(knowledge):
+    source = profile()
+    assert not knowledge.check(source, ["A"])
+    candidates = knowledge.candidate_points(source)
+    indirect = option(candidates[0], change_type="间接提取", reconstruction="计算 长\n和宽")
+    combined = option(candidates[1], steps=1, reconstruction="计算长和宽")
+    assert rank_options([indirect, combined], candidates) == [combined]
+
+
+def test_plan_keeps_core_method_without_copying_source_relations(knowledge):
+    source = profile()
+    source.mathematical_relations = ["x+2x=3x"]
+    assert not knowledge.check(source, ["A"])
+    selected = option(knowledge.candidate_points(source)[0])
+    assert build_plan(source, selected).core_relations == [selected.core_method]
 
 
 @pytest.mark.parametrize("main, secondary, expected", [
@@ -137,6 +168,7 @@ def test_only_planned_point_can_be_added_and_roles_must_match(knowledge, main, s
 def test_variation_choices_must_fit_current_shortlist_and_limit(ids):
     context = {"candidates": [{"id": 1}, {"id": 2}], "max_options": 1}
     options = [dict(candidate_id=i, insertion="步骤", justification="理由",
+                    core_method="合并同类项", change_type="条件组合", reconstruction="重组长和宽",
                     added_steps=1, reading_increase=False) for i in ids]
     with pytest.raises(ValidationError):
         Variations.model_validate({"options": options}, context=context)

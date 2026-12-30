@@ -9,7 +9,7 @@ class GeneratorAgent(BaseAgent):
 
     def run(self, source: Question, profile: KnowledgeProfile, plan: GenerationPlan,
             revision: Optional[RevisionRequest] = None) -> GeneratedQuestion:
-        inputs = {"source": source.model_dump(), "knowledge": profile.model_dump(),
+        inputs = {"source": source.model_dump(), "difficulty_basis": profile.difficulty_basis,
                   "plan": plan.model_dump()}
         if revision:
             inputs["revision"] = revision.model_dump()
